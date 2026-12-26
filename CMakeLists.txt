@@ -30,8 +30,9 @@ if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/arqulators/CMakeLists.txt)
 endif()
 add_subdirectory(arqulators)
 
-add_library(arq_wasm STATIC src/w4/w4.c)
+add_library(arq_wasm STATIC src/w4/w4.c src/wasm/module.c src/wasm/code.c src/wasm/run.c)
 target_include_directories(arq_wasm PUBLIC src)
+target_link_libraries(arq_wasm PUBLIC m)
 target_compile_options(arq_wasm PRIVATE -O3 -falign-functions=64)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo)
@@ -61,6 +62,10 @@ endif()
 add_executable(coretest tests/coretest.c)
 target_include_directories(coretest PRIVATE arqulators/libretro)
 target_link_libraries(coretest ZLIB::ZLIB dl)
+
+# The engine against the specification's tests (tests/wasmspec.py says how)
+add_executable(wasmspec tests/wasmspec.c)
+target_link_libraries(wasmspec arq_wasm m)
 
 # The console's memory, picture and states; needs no game
 enable_testing()
