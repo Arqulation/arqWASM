@@ -21,7 +21,7 @@ static retro_input_state_t input_state_cb;
 static retro_log_printf_t logger;
 
 static struct W4 w4;
-static bool loaded;
+static bool loaded, stoppedTold;
 
 // --- The options
 
@@ -62,6 +62,7 @@ enum { BUTTONS = sizeof(buttons) / sizeof(*buttons) };
 // The mouse as the stick and a mouse move it, in 1/256 dots: in the save states, so a frame run again goes the same way
 static struct Mouse {
 	int32_t x, y;
+	int32_t there;       // there has been one: until then games are told it is off the screen, as on the console
 } mouse;
 
 static void giveDescriptors(void) {
@@ -98,6 +99,7 @@ static void readInput(void) {
 			w4.input.pads[port] |= input_state_cb(port, RETRO_DEVICE_JOYPAD, 0, buttons[i].id) ? buttons[i].button : 0;
 		}
 	}
+	int32_t const beforeX = mouse.x, beforeY = mouse.y;
 	bool const touched = pressed(RETRO_DEVICE_POINTER, RETRO_DEVICE_ID_POINTER_PRESSED);
 	if (touched) {
 		mouse.x = (input_state_cb(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) + 0x8000) * W4_WIDTH >> 8;
@@ -111,8 +113,9 @@ static void readInput(void) {
 	bool const left = touched || pressed(RETRO_DEVICE_MOUSE, RETRO_DEVICE_ID_MOUSE_LEFT) || pressed(RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_R);
 	bool const right = pressed(RETRO_DEVICE_MOUSE, RETRO_DEVICE_ID_MOUSE_RIGHT) || pressed(RETRO_DEVICE_JOYPAD, RETRO_DEVICE_ID_JOYPAD_L);
 	bool const middle = pressed(RETRO_DEVICE_MOUSE, RETRO_DEVICE_ID_MOUSE_MIDDLE);
-	w4.input.mouseX = (int16_t) (mouse.x >> 8);
-	w4.input.mouseY = (int16_t) (mouse.y >> 8);
+	mouse.there |= touched || left || right || middle || mouse.x != beforeX || mouse.y != beforeY;
+	w4.input.mouseX = (int16_t) (mouse.there ? mouse.x >> 8 : W4_NO_MOUSE);
+	w4.input.mouseY = (int16_t) (mouse.there ? mouse.y >> 8 : W4_NO_MOUSE);
 	w4.input.mouseButtons = (uint8_t) ((left ? W4_MOUSE_LEFT : 0) | (right ? W4_MOUSE_RIGHT : 0) | (middle ? W4_MOUSE_MIDDLE : 0));
 }
 
@@ -157,6 +160,20 @@ void retro_get_system_av_info(struct retro_system_av_info* info) {
 
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 
+// Once, when the game breaks off
+static void tellStopped(void) {
+	if (w4.stopped && !stoppedTold) {
+		arqLoadError(environ_cb, logger, "arqWASM", "the game stopped (%s). Restart begins it again.", w4.why);
+	}
+	stoppedTold = w4.stopped;
+}
+
+static void trace(const char* text) {
+	if (logger) {
+		logger(RETRO_LOG_INFO, "arqWASM: the game: %s\n", text);
+	}
+}
+
 void retro_run(void) {
 	input_poll_cb();
 	bool updated = false;
@@ -165,6 +182,7 @@ void retro_run(void) {
 	}
 	readInput();
 	w4RunFrame(&w4);
+	tellStopped();
 	audio_batch_cb(w4.samples, W4_FRAME_SAMPLES);
 	video_cb(w4.picture, W4_WIDTH, W4_HEIGHT, W4_WIDTH * sizeof(uint32_t));
 }
@@ -212,19 +230,20 @@ bool retro_load_game(const struct retro_game_info* game) {
 	if (game->path && patchGame(game->path, &module, &size, patch, sizeof(patch)) < 0) {
 		arqLoadError(environ_cb, logger, "arqWASM", "%s isn't a patch for this game: it starts without it", patch);
 	}
-	bool const good = size >= 8 && !memcmp(module, "\0asm\1\0\0\0", 8);
-	free(module);   // (kept, once there is an engine to run it)
+	memset(&w4, 0, sizeof(w4));
+	bool const good = w4Load(&w4, module, size);
+	free(module);
 	if (!good) {
-		arqLoadError(environ_cb, logger, "arqWASM", "it isn't a WebAssembly game");
+		arqLoadError(environ_cb, logger, "arqWASM", "it can't be played: %s", w4.why);
 		return false;
 	}
 	readOptions();
-	memset(&w4, 0, sizeof(w4));
+	w4.trace = trace;
+	stoppedTold = false;
 	w4Power(&w4);
-	mouse = (struct Mouse) { W4_WIDTH * 128, W4_HEIGHT * 128 };
+	mouse = (struct Mouse) { W4_WIDTH * 128, W4_HEIGHT * 128, 0 };
 	loaded = true;
 	giveDescriptors();
-	arqLoadError(environ_cb, logger, "arqWASM", "this version doesn't run games yet");
 	return true;
 }
 
@@ -233,28 +252,32 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 	return false;
 }
 
-void retro_unload_game(void) { loaded = false; }
+void retro_unload_game(void) {
+	w4Unload(&w4);
+	loaded = false;
+}
 
 void retro_reset(void) { w4Power(&w4); }
 
-size_t retro_serialize_size(void) { return loaded ? w4StateSize() + 8 : 0; }
+size_t retro_serialize_size(void) { return loaded ? w4StateSize(&w4) + sizeof(mouse) : 0; }
 
 bool retro_serialize(void* data, size_t size) {
 	if (!loaded || size < retro_serialize_size()) {
 		return false;
 	}
 	w4SaveState(&w4, data);
-	memcpy((uint8_t*) data + w4StateSize(), &mouse, sizeof(mouse));
+	memcpy((uint8_t*) data + w4StateSize(&w4), &mouse, sizeof(mouse));
 	return true;
 }
 
 bool retro_unserialize(const void* data, size_t size) {
-	if (!loaded || size < retro_serialize_size() || !w4LoadState(&w4, data, w4StateSize())) {
+	if (!loaded || size < retro_serialize_size() || !w4LoadState(&w4, data, w4StateSize(&w4))) {
 		return false;
 	}
-	memcpy(&mouse, (const uint8_t*) data + w4StateSize(), sizeof(mouse));
+	memcpy(&mouse, (const uint8_t*) data + w4StateSize(&w4), sizeof(mouse));
 	mouse.x = within(mouse.x, W4_WIDTH * 256);
 	mouse.y = within(mouse.y, W4_HEIGHT * 256);
+	mouse.there = mouse.there != 0;
 	return true;
 }
 
@@ -265,9 +288,9 @@ void retro_cheat_set(unsigned index, bool enabled, const char* code) {
 
 // (RetroAchievements reads the 64 KB as they are)
 void* retro_get_memory_data(unsigned id) {
-	return !loaded ? NULL : id == RETRO_MEMORY_SYSTEM_RAM ? w4.s.memory : id == RETRO_MEMORY_SAVE_RAM ? w4.s.disk : NULL;
+	return !loaded ? NULL : id == RETRO_MEMORY_SYSTEM_RAM ? w4.memory : id == RETRO_MEMORY_SAVE_RAM ? (void*) &w4.disk : NULL;
 }
 
 size_t retro_get_memory_size(unsigned id) {
-	return !loaded ? 0 : id == RETRO_MEMORY_SYSTEM_RAM ? W4_MEMORY : id == RETRO_MEMORY_SAVE_RAM ? W4_DISK : 0;
+	return !loaded ? 0 : id == RETRO_MEMORY_SYSTEM_RAM ? W4_MEMORY : id == RETRO_MEMORY_SAVE_RAM ? sizeof(w4.disk) : 0;
 }

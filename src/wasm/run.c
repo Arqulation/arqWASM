@@ -109,11 +109,11 @@ enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, in
 #define NEXT goto *to[pc->op]
 #define GO(words) do { pc += (words); NEXT; } while (0)
 #define TRAP(why) do { trap = (why); goto stop; } while (0)
-// (A branch back takes fuel: the offset's sign is -1 for one)
+// (A branch back takes fuel: its offset is below 1, 0 being one to itself)
 #define JUMP(offset) do { \
 		int32_t const by_ = (offset); \
 		pc += by_; \
-		w->fuel += by_ >> 31; \
+		w->fuel += (by_ - 1) >> 31; \
 		if (__builtin_expect(w->fuel < 0, 0)) { \
 			TRAP(WASM_TOO_LONG); \
 		} \
