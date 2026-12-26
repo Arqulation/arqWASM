@@ -13,9 +13,14 @@ Where the core stands, what comes next, and what was decided and why.
   drawing calls and 518,000 tones. The library's 67 games give the same picture and sound in every frame
   compared, on two sets of made-up input: a minute each, and 5 to 20 seconds for the slowest.
 - **ARM**: the 67 games give the same on AArch64 and ARMv7, with a state saved and loaded at every frame or not.
-- **Speed**: on a Cortex-A76 (Pi 5) four games average more than a frame's 16.7 ms in the interpreter, the
-  worst 60 ms, and one 15 ms. The native runtime's interpreter is as slow. A recompiler is needed.
-- **Frontend**: the libretro core, and the app (built for AArch64, not run yet).
+- **Recompiler** (`src/wasm/jit.c`, `a64/backend.c`): AArch64. The specification's tests end as they do
+  interpreted; 48,700 damaged modules gave the same results, traps, fuel, memory and states both ways; so
+  do the 67 games, for 30 seconds each (5 for the heaviest).
+- **Speed** on a Cortex-A76 (Pi 5), milliseconds a frame, interpreted and compiled: the heaviest game 61 and
+  6.1, then 24 and 2.0, 22 and 2.7, 17 and 1.7, 13 and 1.5. Compiling takes 1 to 8 ms, at load. The heaviest
+  has a frame of 62 ms. The native runtime's interpreter is as slow as this one.
+- **Frontends**: the 67 games replay the same from a state through the libretro core (AArch64). Three were
+  run in RetroArch and in the app, without a display.
 
 ## Milestones
 
