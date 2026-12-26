@@ -24,6 +24,7 @@ enum Op {
 	// Loads and stores (0x28 to 0x3e) have the offset in b, or in d for a store; these, the same plus
 	// OP_FAR, have it in the next word
 	OP_FAR = 0xd8,              // 0x100 to 0x116
+	OP_ENTER = 0x118,           // (only in the recompiler's copies: a call whose function follows, inline.c)
 	OP_MOVE = 0x120,            // d = a
 	OP_CONST,                   // d = the next word
 	OP_BR,                      // to the next word's lo, words from this one (as in every branch)
@@ -112,6 +113,8 @@ struct CallFrame {
 	union WasmValue* fp;
 };
 
+enum { WASM_NEAR = 16 };
+
 struct Wasm {
 	struct WasmHost host;
 	uint8_t* bytes;             // the module, which names and segments point into
@@ -153,6 +156,7 @@ struct Wasm {
 	bool interpret;             // it isn't to be used
 	uint8_t* saves, * savesEnd;
 	union WasmValue* stackEnd;
+	union WasmValue nearGlobals[WASM_NEAR];     // the globals, when they are no more
 
 	// Loading
 	const uint8_t* p, * end;

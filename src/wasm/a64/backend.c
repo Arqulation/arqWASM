@@ -53,8 +53,10 @@ struct JitCode {
 	bool failed;
 
 	// The function being written
+	const uint32_t* plain;      // and where it is without others in it
 	const struct Jit* j;
 	const uint32_t** blocks;    // where each is
+	uint32_t crossing;          // the first that may still come
 	struct Sites branches, traps;
 	uint64_t* checked;          // by web: how far past it memory was found to be there, and in which block
 	uint32_t* checkedIn;
@@ -170,6 +172,28 @@ static int take(struct JitCode* c, const struct Operand* p, int scratch) {
 	return scratch;
 }
 
+// Eight bits for a number that a floating instruction can hold, or -1
+static int shortFloat(uint64_t v, int exponent, int fraction) {
+	int const repeated = exponent - 3;
+	uint64_t const b = v >> (fraction + 2) & 1, ones = (1u << repeated) - 1;
+	bool const fits = !(v & ((1ull << (fraction - 4)) - 1)) && (v >> (fraction + 2) & ones) == (b ? ones : 0) && (v >> (fraction + exponent - 1) & 1) == !b;
+	return fits ? (int) ((v >> (fraction + exponent) & 1) << 7 | b << 6 | (v >> (fraction - 4) & 0x3f)) : -1;
+}
+
+// S2 may be lost
+static void floatNumber(struct JitCode* c, int d, uint64_t v) {
+	bool const single = v >> 32 == 0;
+	int const eight = single ? shortFloat(v, 8, 23) : shortFloat(v, 11, 52);
+	if (!v) {
+		a64(&c->e, 0x2f00e400 | (uint32_t) d);
+	} else if (eight >= 0) {
+		a64(&c->e, (single ? 0x1e201000u : 0x1e601000u) | (uint32_t) eight << 13 | (uint32_t) d);
+	} else {
+		number(c, S2, v);
+		two(c, single ? (uint32_t) FMOV_SW : (uint32_t) FMOV_DX, d, S2);
+	}
+}
+
 static int takeFloat(struct JitCode* c, const struct Operand* p, int scratch) {
 	const struct Web* const web = webOf(c, p);
 	int const reg = registerOf(web);
@@ -181,14 +205,11 @@ static int takeFloat(struct JitCode* c, const struct Operand* p, int scratch) {
 		a64(&c->e, (uint32_t) (single ? LDR_S : LDR_D) | (single ? p->place * 2 : p->place) << 10 | FRAME << 5 | (uint32_t) scratch);
 		return scratch;
 	}
-	int from = reg;
 	if (reg < 0) {
-		from = web->number ? S2 : XZR;
-		if (web->number) {
-			number(c, S2, web->number);
-		}
+		floatNumber(c, scratch, web->number);
+	} else {
+		two(c, (uint32_t) FMOV_DX, scratch, reg);
 	}
-	two(c, (uint32_t) FMOV_DX, scratch, from);
 	return scratch;
 }
 
@@ -432,10 +453,35 @@ static void store(struct JitCode* c, const union Word* pc, const struct Operand*
 // --- Numbers
 
 static void divide(struct JitCode* c, const struct Operand* p, int which, uint32_t wide) {
-	int const a = take(c, p, S0), b = take(c, p + 1, S2);
-	uint32_t* const site = wide ? a64_cbz_x(&c->e, b) : a64_cbz_w(&c->e, b);
-	remember(c, &c->traps, site, WASM_DIVIDE_BY_ZERO);
-	if (which == 0) {
+	int const a = take(c, p, S0);
+	const struct Web* const by = webOf(c, p + 1);
+	uint64_t const v = by->constant ? wide ? by->number : (uint32_t) by->number : 0;
+	if (!wide && v > 1 && v < 0x80000000 && !(v & (v - 1))) {
+		// By a power of 2. A signed one rounds towards 0: v - 1 is added to a first if it is negative
+		int const d = place(c, p + 2, S0), bits = __builtin_ctzll(v);
+		if (which == 1) {
+			a64_lsr_w_imm(&c->e, d, a, bits);
+		} else if (which == 3) {
+			a64_and_w_imm(&c->e, d, a, (uint32_t) v - 1);
+		} else {
+			a64_asr_w_imm(&c->e, S1, a, 31);
+			a64(&c->e, 0x0b400000 | S1 << 16 | (32 - (uint32_t) bits) << 10 | (uint32_t) a << 5 | S1);      // S1 = a + (S1 >> 32 - bits)
+			if (which == 0) {
+				a64_asr_w_imm(&c->e, d, S1, bits);
+			} else {
+				a64_and_w_imm(&c->e, S1, S1, -(uint32_t) v);
+				a64_sub_w(&c->e, d, a, S1);
+			}
+		}
+		give(c, p + 2, d);
+		return;
+	}
+	int const b = take(c, p + 1, S2);
+	if (!v) {
+		uint32_t* const site = wide ? a64_cbz_x(&c->e, b) : a64_cbz_w(&c->e, b);
+		remember(c, &c->traps, site, WASM_DIVIDE_BY_ZERO);
+	}
+	if (which == 0 && (!v || v == (wide ? ~0ull : 0xffffffff))) {
 		// Is b -1, and then, does 1 off a overflow?
 		a64(&c->e, 0x3100041f | wide | (uint32_t) b << 5);
 		a64(&c->e, 0x7a410800 | wide | (uint32_t) a << 5);      // ccmp a, #1, #0, eq
@@ -655,6 +701,33 @@ static void choose(struct JitCode* c, const struct Operand* p, int condition) {
 	give(c, p + 3, d);
 }
 
+// The registers in use that a call spoils, to the frame before it and back after
+static void aside(struct JitCode* c, const struct Inst* in, bool back) {
+	const struct Jit* const j = c->j;
+	uint32_t const inst = (uint32_t) (in - j->insts);
+	while (c->crossing < j->crossingCount && j->crossings[c->crossing].inst < inst) {
+		c->crossing++;
+	}
+	for (uint32_t i = c->crossing; i < j->crossingCount && j->crossings[i].inst == inst; i++) {
+		const struct Web* const web = &j->webs[j->crossings[i].web];
+		uint32_t const reg = (uint32_t) registerOf(web);
+		if (web->constant && !back) {
+			continue;
+		}
+		if (web->constant && web->floating) {
+			floatNumber(c, (int) reg, web->number);
+		} else if (web->constant) {
+			number(c, (int) reg, web->number);
+		} else if (web->floating) {
+			a64(&c->e, (uint32_t) (back ? LDR_D : STR_D) | web->place << 10 | FRAME << 5 | reg);
+		} else if (back) {
+			a64_ldr_x(&c->e, (int) reg, FRAME, web->place * 8);
+		} else {
+			a64_str_x(&c->e, (int) reg, FRAME, web->place * 8);
+		}
+	}
+}
+
 static void callC(struct JitCode* c, uint64_t function) {
 	a64_mov_x_imm(&c->e, S0, function);
 	a64_blr(&c->e, S0);
@@ -667,6 +740,7 @@ static void call(struct JitCode* c, const union Word* pc, const struct Inst* in)
 			toFrame(c, &p[i]);
 		}
 	}
+	aside(c, in, false);
 	if (pc->op == OP_CALL_INDIRECT) {
 		uint32_t const table = pc->b * (uint32_t) sizeof(struct Table);
 		int const i = take(c, p, S0);
@@ -686,7 +760,11 @@ static void call(struct JitCode* c, const union Word* pc, const struct Inst* in)
 		trapIf(c, A64_NE, WASM_WRONG_TYPE);
 	}
 	takeFuel(c);
+	uint32_t const deeper = c->j->copy ? pc[1].hi * SAVE_STEP : 0;
 	addTo(c, FRAME, FRAME, pc->d * 8u);
+	if (deeper) {
+		addTo(c, SAVES, SAVES, deeper);
+	}
 	if (pc->op == OP_CALL_INDIRECT) {
 		a64_ldr_x(&c->e, S1, S1, offsetof(struct Function, native));
 		a64_blr(&c->e, S1);
@@ -694,6 +772,8 @@ static void call(struct JitCode* c, const union Word* pc, const struct Inst* in)
 		remember(c, &c->calls, a64_bl(&c->e), (uint32_t) pc[1].lo);
 	}
 	takeFrom(c, FRAME, FRAME, pc->d * 8u);
+	takeFrom(c, SAVES, SAVES, deeper);
+	aside(c, in, true);
 	for (uint32_t i = 0; i < in->operandCount; i++) {
 		if (p[i].made) {
 			fromFrame(c, &p[i]);
@@ -709,14 +789,16 @@ static void bulk(struct JitCode* c, const union Word* pc, const struct Inst* in)
 			toFrame(c, &p[i]);
 		}
 	}
+	aside(c, in, false);
 	a64_str_x(&c->e, FUEL, WASM, FIELD(fuel));
 	a64_mov_x(&c->e, 0, WASM);
 	a64_mov_x(&c->e, 1, FRAME);
-	a64_mov_x_imm(&c->e, 2, (uint64_t) (uintptr_t) pc);
+	a64_mov_x_imm(&c->e, 2, (uint64_t) (uintptr_t) (c->j->copy ? c->j->f->code + c->j->copy->origin[in->at] : pc));
 	callC(c, (uint64_t) (uintptr_t) wasmBulk);
 	a64_ldr_x(&c->e, FUEL, WASM, FIELD(fuel));
 	a64_ldr_x(&c->e, MEMORY, WASM, FIELD(memory));
 	remember(c, &c->traps, a64_cbnz_w(&c->e, 0), TRAP_GIVEN);
+	aside(c, in, true);
 	for (uint32_t i = 0; i < in->operandCount; i++) {
 		if (p[i].made) {
 			fromFrame(c, &p[i]);
@@ -791,6 +873,14 @@ static void leave(struct JitCode* c, const struct Kept* kept) {
 	a64_ret(&c->e);
 }
 
+static void noRoom(struct JitCode* c, int condition) {
+	if (c->j->copy) {
+		a64_patch(a64_bcond(&c->e, condition), c->plain);
+	} else {
+		trapIf(c, condition, WASM_STACK_FULL);
+	}
+}
+
 static void begin(struct JitCode* c, struct Kept* kept) {
 	const struct Jit* const j = c->j;
 	for (int i = 0; i < 6; i++) {
@@ -799,20 +889,25 @@ static void begin(struct JitCode* c, struct Kept* kept) {
 	for (int i = 0; i < 8; i++) {
 		kept->floating[i] = usesKept(j, true, jitFloating.kept + i);
 	}
+	int from = SAVES;
+	if (j->copy) {
+		addTo(c, S1, SAVES, j->copy->levels * SAVE_STEP);
+		from = S1;
+	}
 	a64_ldr_x(&c->e, S0, WASM, FIELD(savesEnd));
-	a64_cmp_x(&c->e, SAVES, S0);
-	trapIf(c, A64_HS, WASM_STACK_FULL);
-	addTo(c, S0, FRAME, j->f->frame * 8);
+	a64_cmp_x(&c->e, from, S0);
+	noRoom(c, A64_HS);
+	addTo(c, S0, FRAME, j->frame * 8);
 	a64_ldr_x(&c->e, S1, WASM, FIELD(stackEnd));
 	a64_cmp_x(&c->e, S0, S1);
-	trapIf(c, A64_HI, WASM_STACK_FULL);
+	noRoom(c, A64_HI);
 	keep(c, kept, false);
 	if (j->calls) {
 		a64_str_x(&c->e, LR, SAVES, 0);
 		a64_add_x_imm(&c->e, SAVES, SAVES, SAVE_STEP);
 	}
 	// Parameters are in the frame; the other locals start as 0
-	for (uint32_t i = 0; i < j->f->frame; i++) {
+	for (uint32_t i = 0; i < j->frame; i++) {
 		if (j->entry[i] == NO_WEB) {
 			continue;
 		}
@@ -823,6 +918,16 @@ static void begin(struct JitCode* c, struct Kept* kept) {
 			give(c, &p, XZR);
 		}
 	}
+}
+
+// Where a global's value is; S1 may be lost
+struct AtGlobal { int base; uint32_t at; };
+static struct AtGlobal global(struct JitCode* c, uint32_t i) {
+	if (c->w->globalCount <= WASM_NEAR) {
+		return (struct AtGlobal) { WASM, FIELD(nearGlobals) + i * 8 };
+	}
+	a64_ldr_x(&c->e, S1, WASM, FIELD(globalValues));
+	return (struct AtGlobal) { S1, i * 8 };
 }
 
 static void instruction(struct JitCode* c, const struct Inst* in, const struct Kept* kept, bool* pairs) {
@@ -894,8 +999,12 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 			if (web->reg < 0 && web->constant) {
 				break;          // (made where it is wanted)
 			}
+			if (web->reg >= 0 && web->floating) {
+				floatNumber(c, floating[web->reg], pc[1].whole);
+				break;
+			}
 			bool const zero = !pc[1].whole;
-			int const d = zero && (web->reg < 0 || web->floating) ? XZR : place(c, p, S0);
+			int const d = zero && web->reg < 0 ? XZR : place(c, p, S0);
 			if (d != XZR) {
 				number(c, d, pc[1].whole);
 			}
@@ -943,12 +1052,12 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 			break;
 		case OP_GLOBAL_GET: {
 			const struct Web* const web = webOf(c, p);
-			a64_ldr_x(&c->e, S1, WASM, FIELD(globalValues));
+			struct AtGlobal const g = global(c, pc->a);
 			if (web->reg >= 0 && web->floating) {
-				a64(&c->e, (uint32_t) LDR_D | (uint32_t) pc->a << 10 | S1 << 5 | floating[web->reg]);
+				a64(&c->e, (uint32_t) LDR_D | g.at / 8 << 10 | (uint32_t) g.base << 5 | floating[web->reg]);
 			} else {
 				int const d = place(c, p, S0);
-				a64_ldr_x(&c->e, d, S1, pc->a * 8u);
+				a64_ldr_x(&c->e, d, g.base, g.at);
 				give(c, p, d);
 			}
 			break;
@@ -959,8 +1068,8 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 				a64_mov_w(&c->e, S0, a);
 				a = S0;
 			}
-			a64_ldr_x(&c->e, S1, WASM, FIELD(globalValues));
-			a64_str_x(&c->e, a, S1, pc->d * 8u);
+			struct AtGlobal const g = global(c, pc->d);
+			a64_str_x(&c->e, a, g.base, g.at);
 			break;
 		}
 		case OP_REF_NULL: {
@@ -970,6 +1079,9 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 			give(c, p + 1, d);
 			break;
 		}
+		case OP_ENTER:
+			takeFuel(c);
+			break;
 		case OP_UNREACHABLE:
 			trap(c, WASM_UNREACHABLE);
 			break;
@@ -990,11 +1102,16 @@ bool backendFunction(struct JitCode* c, const struct Jit* j) {
 	const uint32_t* const start = c->e.p;
 	c->j = j;
 	c->branches.count = c->traps.count = 0;
+	c->crossing = 0;
+	size_t const calls = c->calls.count;
 	c->blocks = calloc(j->blockCount + 1, sizeof(*c->blocks));
 	c->checked = calloc(j->webCount + 1, sizeof(*c->checked));
 	c->checkedIn = calloc(j->webCount + 1, sizeof(*c->checkedIn));
 	bool good = c->blocks && c->checked && c->checkedIn;
 	if (good) {
+		if (!j->copy) {
+			c->plain = start;
+		}
 		c->w->functions[j->f - c->w->functions].native = start;
 		begin(c, &kept);
 	}
@@ -1039,13 +1156,21 @@ bool backendFunction(struct JitCode* c, const struct Jit* j) {
 			a64_patch(c->traps.list[i].at, stub);
 		}
 	}
-	good = good && !c->failed && !c->e.full && (size_t) (c->e.p - start) * 4 < MOST_CODE;
+	good = good && !c->failed && !c->e.full && (size_t) (c->e.p - (j->copy ? c->plain : start)) * 4 < MOST_CODE;
 	for (size_t i = 0; good && i < c->branches.count; i++) {
 		a64_patch(c->branches.list[i].at, c->blocks[c->branches.list[i].to]);
 	}
 	free(c->blocks);
 	free(c->checked);
 	free(c->checkedIn);
+	if (!good && j->copy) {
+		// As if it had never been tried
+		c->e.p = c->start + (start - c->start);
+		c->e.full = false;
+		c->failed = false;
+		c->calls.count = calls;
+		c->w->functions[j->f - c->w->functions].native = c->plain;
+	}
 	return good;
 }
 
@@ -1058,7 +1183,7 @@ struct JitCode* backendBegin(struct Wasm* w) {
 		return NULL;
 	}
 	c->w = w;
-	c->size = (w->codeSize * 64 + (size_t) w->functionCount * 512 + 0x10000 + 0xffff) & ~(size_t) 0xffff;
+	c->size = ((w->codeSize + jitCopyRoom(w)) * 64 + (size_t) w->functionCount * 512 + 0x10000 + 0xffff) & ~(size_t) 0xffff;
 	void* const code = c->size < 1 << 27 ? mmap(NULL, c->size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
 	// (Only what is used of this is ever there)
 	size_t const saves = (WASM_CALLS + 2) * SAVE_STEP;

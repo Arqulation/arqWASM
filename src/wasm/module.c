@@ -686,7 +686,7 @@ static bool load(struct Wasm* w, const uint8_t* data, size_t size) {
 	w->end = w->bytes + size;
 	readModule(w);
 
-	w->globalValues = wasmRoom(w, w->globalCount, sizeof(*w->globalValues));
+	w->globalValues = w->globalCount <= WASM_NEAR ? w->nearGlobals : wasmRoom(w, w->globalCount, sizeof(*w->globalValues));
 	w->dataDropped = wasmRoom(w, w->dataCount, sizeof(bool));
 	w->elementsDropped = wasmRoom(w, w->elementCount, sizeof(bool));
 	w->stack = wasmRoom(w, WASM_STACK, sizeof(*w->stack));
@@ -752,7 +752,9 @@ void wasmFree(struct Wasm* w) {
 	free(w->elements);
 	free(w->exports);
 	free(w->code);
-	free(w->globalValues);
+	if (w->globalValues != w->nearGlobals) {
+		free(w->globalValues);
+	}
 	free(w->dataDropped);
 	free(w->elementsDropped);
 	free(w->stack);

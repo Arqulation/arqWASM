@@ -31,7 +31,7 @@ endif()
 add_subdirectory(arqulators)
 
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
-	set(JIT_SOURCES src/wasm/jit.c src/wasm/a64/backend.c)
+	set(JIT_SOURCES src/wasm/jit.c src/wasm/inline.c src/wasm/a64/backend.c)
 	add_compile_definitions(W4_RECOMPILER)
 else()
 	set(JIT_SOURCES src/wasm/nojit.c)
