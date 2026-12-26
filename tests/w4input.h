@@ -6,6 +6,7 @@
 
 // What w4run and w4ref have in common: the same made-up input, and the same hashes.
 
+#include <math.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -66,5 +67,12 @@ static inline uint64_t hashSamples(const int16_t* s, size_t n) {
 	}
 	return h;
 }
+
+// For the reference runtime's sound (tests/w4ref.sh puts this file before it): C libraries' powf is a bit off
+// for some notes, each in its own way, where this core has the nearest number there is.
+#ifdef EXACT_POWF
+static inline float exactPowf(float a, float b) { return (float) pow(a, b); }
+#define powf exactPowf
+#endif
 
 #endif
