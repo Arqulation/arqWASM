@@ -9,6 +9,12 @@ Where the core stands, what comes next, and what was decided and why.
   memory or table, or are constants that 3.0 allows and 2.0 didn't, which are taken on purpose.
   7 million damaged modules under the sanitizers found nothing after the first fault was mended.
 - **Console** (`src/w4/`): everything the documentation has, but netplay's byte.
+- **Against the native runtime**: random calls (tests/w4calls.c) give the same dots and samples, 8.6 million
+  drawing calls and 518,000 tones. The library's 67 games give the same picture and sound in every frame
+  compared, on two sets of made-up input: a minute each, and 5 to 20 seconds for the slowest.
+- **ARM**: the 67 games give the same on AArch64 and ARMv7, with a state saved and loaded at every frame or not.
+- **Speed**: on a Cortex-A76 (Pi 5) four games average more than a frame's 16.7 ms in the interpreter, the
+  worst 60 ms, and one 15 ms. The native runtime's interpreter is as slow. A recompiler is needed.
 - **Frontend**: the libretro core, and the app (built for AArch64, not run yet).
 
 ## Milestones
