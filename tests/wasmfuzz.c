@@ -125,6 +125,12 @@ int main(int argc, char** argv) {
 			alarm(5);
 			struct Wasm* const w = wasmLoad(copy, length, &host, error, sizeof(error));
 			host.memory = host.memory ? plainShared : NULL;
+#ifdef COMPILE_ONLY         // (for sanitizers on another processor: the compiled code can't run here)
+			if (w) {
+				compiled += wasmCompiled(w);
+				wasmInterpret(w, true);
+			}
+#endif
 			struct Wasm* const plain = w && wasmCompiled(w) ? wasmLoad(copy, length, &host, error, sizeof(error)) : NULL;
 			compiled += plain != NULL;
 			if (plain) {
