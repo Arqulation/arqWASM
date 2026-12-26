@@ -109,8 +109,8 @@ int main(int argc, char** argv) {
 		}
 		colours |= seen;
 	}
-	printf("%s picture %016llx sound %016llx colours %x state %zu average %.1f us slowest %.1f us%s", w.stopped ? "STOPPED" : "ok", (unsigned long long) whole,
-		(unsigned long long) sound, colours, stateSize, (double) all / frames / 1000, (double) slowest / 1000, states ? different ? " STATES DIFFER" : " states same" : "");
+	printf("%s picture %016llx sound %016llx colours %x state %zu average %.1f us slowest %.1f us fuel %lld%s", w.stopped ? "STOPPED" : "ok", (unsigned long long) whole,
+		(unsigned long long) sound, colours, stateSize, (double) all / frames / 1000, (double) slowest / 1000, (long long) w.most, states ? different ? " STATES DIFFER" : " states same" : "");
 	printf(w.stopped ? " (%s)\n" : "\n", w.why);
 	w4Unload(&w);
 	free(state), free(after), free(again);

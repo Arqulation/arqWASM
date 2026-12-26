@@ -80,6 +80,7 @@ struct W4 {
 
 	struct Wasm* game;
 	int start, update;
+	int64_t most;               // of W4_FUEL that one of its functions has used so far
 	char why[160];              // it was stopped
 	void (*trace)(const char* text);    // what the game has to say to its developer; or NULL
 };

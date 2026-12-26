@@ -202,6 +202,7 @@ static void run(struct W4* w, int function, const char* what) {
 	static union WasmValue none[1000];
 	int64_t fuel = W4_FUEL;
 	enum WasmTrap const trap = function == WASM_NO_FUNCTION || w->stopped ? WASM_OK : wasmCall(w->game, function, none, &fuel);
+	w->most = W4_FUEL - fuel > w->most ? W4_FUEL - fuel : w->most;
 	if (trap) {
 		w->stopped = true;
 		snprintf(w->why, sizeof(w->why), "%s: %s", what, wasmTrapText[trap]);
