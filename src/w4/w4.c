@@ -37,6 +37,13 @@ GIVEN(blit) {
 	return unless(wasmSpend(w, 100));
 }
 
+// A game may have it without the flags, which browsers then take as none
+GIVEN(blitPlain) {
+	struct W4Sprite const s = { .at = a[0].i, .x = N(1), .y = N(2), .width = N(3), .height = N(4), .stride = N(3) };
+	w4Blit(console(w), &s);
+	return unless(wasmSpend(w, 100));
+}
+
 GIVEN(blitSub) {
 	struct W4Sprite const s = { .at = a[0].i, .x = N(1), .y = N(2), .width = N(3), .height = N(4), .sourceX = N(5), .sourceY = N(6), .stride = N(7), .flags = a[8].i };
 	w4Blit(console(w), &s);
@@ -166,7 +173,7 @@ GIVEN(tracef) {
 }
 
 static const struct WasmHostFunction given[] = {
-	{ "env", "blit", "iiiiii:", blit }, { "env", "blitSub", "iiiiiiiii:", blitSub }, { "env", "line", "iiii:", line },
+	{ "env", "blit", "iiiiii:", blit }, { "env", "blit", "iiiii:", blitPlain }, { "env", "blitSub", "iiiiiiiii:", blitSub }, { "env", "line", "iiii:", line },
 	{ "env", "hline", "iii:", hline }, { "env", "vline", "iii:", vline }, { "env", "oval", "iiii:", oval }, { "env", "rect", "iiii:", rect },
 	{ "env", "text", "iii:", text }, { "env", "textUtf8", "iiii:", textUtf8 }, { "env", "textUtf16", "iiii:", textUtf16 },
 	{ "env", "tone", "iiii:", tone }, { "env", "diskr", "ii:i", diskr }, { "env", "diskw", "ii:i", diskw },
