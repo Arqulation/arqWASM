@@ -61,14 +61,15 @@ struct WasmHost {
 	uint32_t tableSize, tableMax;
 	uint32_t pageLimit;         // the most pages a memory of the module's own may grow to
 	void* user;
-	bool interpret;             // don't compile it, though there is a recompiler
 };
 
 // The module in data checked and joined to the host, ready for wasmReset; NULL with why in error.
 // Error begins "unsupported" when it is WebAssembly, but uses a part this engine hasn't got.
 struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* host, char* error, size_t errorSize);
 void wasmFree(struct Wasm* w);
-// Whether it runs as compiled code; either way it does the same
+// Whether it runs as compiled code, which it does where there is a recompiler unless it is told to be
+// interpreted. Either way it does the same, so this may change between any two calls.
+void wasmInterpret(struct Wasm* w, bool on);
 bool wasmCompiled(const struct Wasm* w);
 
 // Globals, tables and segments as at the start, and the data copied to memory. The host's memory is

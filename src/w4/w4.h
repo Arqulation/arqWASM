@@ -79,7 +79,6 @@ struct W4 {
 	int16_t samples[W4_FRAME_SAMPLES * 2];
 
 	struct Wasm* game;
-	bool interpret;             // w4Load is to leave the recompiler out
 	int start, update;
 	int64_t most;               // of W4_FUEL that one of its functions has used so far
 	char why[160];              // it was stopped
@@ -89,6 +88,8 @@ struct W4 {
 // The game in data, ready for w4Power. False with why it can't be in w->why.
 bool w4Load(struct W4* w, const uint8_t* data, size_t size);
 void w4Unload(struct W4* w);
+// Without the recompiler, or with it again: the same comes out
+void w4Interpret(struct W4* w, bool on);
 // Power on; the disk stays as it is.
 void w4Power(struct W4* w);
 void w4RunFrame(struct W4* w);

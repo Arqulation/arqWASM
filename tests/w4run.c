@@ -51,11 +51,12 @@ int main(int argc, char** argv) {
 	const char* prefix = NULL;
 	uint32_t seed = 1;
 	static struct W4 w;
+	bool interpret = false;
 	for (int i = 3; i < argc; i++) {
 		hashes |= !strcmp(argv[i], "hashes");
 		states |= !strcmp(argv[i], "states");
 		idle |= !strcmp(argv[i], "idle");
-		w.interpret |= !strcmp(argv[i], "interpret");
+		interpret |= !strcmp(argv[i], "interpret");
 		prefix = !strncmp(argv[i], "ppm=", 4) ? argv[i] + 4 : prefix;
 		seed = !strncmp(argv[i], "seed=", 5) ? (uint32_t) atoi(argv[i] + 5) : seed;
 	}
@@ -70,6 +71,7 @@ int main(int argc, char** argv) {
 	free(game);
 	struct timespec loaded;
 	clock_gettime(CLOCK_MONOTONIC, &loaded);
+	w4Interpret(&w, interpret);
 	bool const compiled = wasmCompiled(w.game);
 	w4Power(&w);
 	size_t const stateSize = w4StateSize(&w);

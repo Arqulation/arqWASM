@@ -159,7 +159,7 @@ enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, in
 		return trap;
 	}
 
-	if (w->jit) {
+	if (wasmCompiled(w)) {
 		memcpy(w->stack, values, params * sizeof(*values));
 		enum WasmTrap const trap = wasmJitRun(w, f);
 		if (!trap) {

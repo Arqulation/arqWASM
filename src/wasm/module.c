@@ -704,7 +704,8 @@ static bool load(struct Wasm* w, const uint8_t* data, size_t size) {
 	return true;
 }
 
-bool wasmCompiled(const struct Wasm* w) { return w->jit != NULL; }
+bool wasmCompiled(const struct Wasm* w) { return w->jit && !w->interpret; }
+void wasmInterpret(struct Wasm* w, bool on) { w->interpret = on; }
 
 struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* host, char* error, size_t errorSize) {
 	struct Wasm* const w = calloc(1, sizeof(*w));
@@ -720,9 +721,7 @@ struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* h
 		wasmFree(w);
 		return NULL;
 	}
-	if (!host->interpret) {
-		wasmJitCompile(w);
-	}
+	wasmJitCompile(w);
 	return w;
 }
 

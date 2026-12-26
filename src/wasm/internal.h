@@ -150,6 +150,7 @@ struct Wasm {
 
 	// Compiled code, or NULL; where it keeps registers over calls, and the ends of that and of the stack
 	struct JitCode* jit;
+	bool interpret;             // it isn't to be used
 	uint8_t* saves, * savesEnd;
 	union WasmValue* stackEnd;
 

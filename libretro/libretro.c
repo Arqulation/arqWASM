@@ -26,6 +26,12 @@ static bool loaded, stoppedTold;
 // --- The options
 
 static struct retro_core_option_v2_definition optionDefinitions[] = {
+#ifdef W4_RECOMPILER
+	{ "arq_wasm_cpu_core", "CPU Emulation", NULL,
+		"Recompiler: fastest. Interpreter: runs the game one instruction at a time, with the same results and "
+		"no generated code; slower, for systems that don't allow generated code.",
+		NULL, "system", { { "recompiler", "Recompiler" }, { "interpreter", "Interpreter" }, { NULL, NULL } }, "recompiler" },
+#endif
 	{ "arq_wasm_stick_speed", "Mouse Speed", NULL,
 		"How fast the right stick moves the mouse, in the games that use one. R and L are its left and right buttons.",
 		NULL, "input", { { "50", "50%" }, { "75", "75%" }, { "100", "100%" }, { "150", "150%" }, { "200", "200%" }, { NULL, NULL } }, "100" },
@@ -33,6 +39,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 
 static struct retro_core_option_v2_category categories[] = {
+#ifdef W4_RECOMPILER
+	{ "system", "System", "How the console is emulated." },
+#endif
 	{ "input", "Input", "The pads and the mouse." },
 	{ NULL, NULL, NULL },
 };
@@ -44,6 +53,8 @@ static void readOptions(void) {
 	optionsRefresh(environ_cb);
 	const char* const speed = optionValue(environ_cb, "arq_wasm_stick_speed");
 	mouseSpeed = speed && atoi(speed) > 0 ? atoi(speed) : 100;
+	const char* const core = optionValue(environ_cb, "arq_wasm_cpu_core");
+	w4Interpret(&w4, core && !strcmp(core, "interpreter"));
 }
 
 // --- Input

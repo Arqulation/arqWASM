@@ -124,10 +124,12 @@ int main(int argc, char** argv) {
 			memcpy(now, copy, nowSize = length);
 			alarm(5);
 			struct Wasm* const w = wasmLoad(copy, length, &host, error, sizeof(error));
-			host.interpret = true;
 			host.memory = host.memory ? plainShared : NULL;
 			struct Wasm* const plain = w && wasmCompiled(w) ? wasmLoad(copy, length, &host, error, sizeof(error)) : NULL;
 			compiled += plain != NULL;
+			if (plain) {
+				wasmInterpret(plain, true);
+			}
 			memcpy(plainShared, shared, sizeof(shared));
 			free(copy);
 			if (!w) {
