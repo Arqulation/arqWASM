@@ -22,6 +22,10 @@ Where the core stands, what comes next, and what was decided and why.
 - **Speed** on a Cortex-A55 (RK3566), compiled, 900 frames: 65 of the 67 games average under 10 ms. The
   heaviest averages 30.0 ms, with a frame of 285 ms, and another 21.9 ms: both too slow for 60 frames a
   second. A third averages 8.8 ms with a frame of 31 ms. Compiling takes at most 24 ms among the slowest games.
+  That was before small functions were put where they are called, blocks weighed by how often they run, and
+  repeated address checks and compares dropped. On another device's little cores (Retroid Pocket Classic),
+  before and after: 27.2 and 20.4 ms, 19.3 and 12.1, 8.6 and 6.8; loading takes up to 81 ms, from 24. The
+  games' results stayed the same, with a state saved and loaded at every frame too. To measure again on the RK3566.
 - **Frontends**: the 67 games replay the same from a state through the libretro core (AArch64). Three were
   run in RetroArch and in the app, without a display.
 
