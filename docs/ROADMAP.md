@@ -65,6 +65,9 @@ Read from the 67 files, without running them:
 - The save file is the reference core's: two bytes of length, then the 1024.
 - States begin with a version. One that doesn't fit the game, or has numbers the console can't have, is
   refused with nothing changed.
+- 2026-12-26: sprites that reach past the memory's end draw as blank there, as in browsers. A recompiler
+  is next, for AArch64 first and laid out like arqGBA's; the interpreter stays for other computers and as
+  the check on it.
 
 ## Where this differs from the native runtime, on purpose
 
@@ -73,9 +76,9 @@ Read from the 67 files, without running them:
 - Sprites of no width don't crash it. Lines and ovals of absurd sizes count against the frame's limit.
 - Noise at notes so high that the runtime would never come back from them.
 
-## Where the two official runtimes differ: to decide
+## Where the two official runtimes differ
 
-The native one is followed for now.
+The native one is followed (2026-12-26).
 
 - The first frame: native keeps what start() drew, browsers clear it before the first update().
 - Noise: native's generator has 16 bits. In browsers it has 32, by accident of JavaScript, so the
