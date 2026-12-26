@@ -1,8 +1,7 @@
 # arqWASM
 
 An emulator of WASM-4, a fantasy console whose games are small WebAssembly programs, for ARM and x86
-handhelds: a libretro core and a standalone app. **It is in development and doesn't run games yet.**
-What is planned, and where it stands, is in [docs/ROADMAP.md](docs/ROADMAP.md).
+handhelds: a libretro core and a standalone app. **It is in development.** What is planned, and where it stands, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Building
 
@@ -15,4 +14,6 @@ see Arqulators' docs/BUILDING.md.
 
 ## License
 
-GPL-2.0-or-later (LICENSE). Arqulators' README lists the third-party parts and their licenses.
+GPL-2.0-or-later (LICENSE). The drawing calls, the sound and the font are ported from WASM-4's
+own runtime, copyright (c) Bruno Garcia, under the ISC license (src/w4/LICENSE.wasm4). Arqulators'
+README lists the other third-party parts and their licenses.

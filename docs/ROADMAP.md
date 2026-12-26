@@ -4,12 +4,12 @@ Where the core stands, what comes next, and what was decided and why.
 
 ## Where it stands (2026-12-26)
 
-The skeleton: the libretro core, the app, the build for x86-64, AArch64 and ARMv7, and the console's
-memory, picture, pads, mouse, save memory and save states. A game loads (.wasm, or in a .zip or .7z,
-with patches) but none of it runs: there is no WebAssembly engine, no drawing calls and no sound.
-
-The addresses, power-on values and bits in `src/w4/w4.h` are from general knowledge. **None has been
-checked against the documentation yet.**
+- **Engine** (`src/wasm/`): written from the W3C's specification, WebAssembly 2.0 without vectors. Of the
+  specification's tests as they were for 2.0, 24205 pass. The 22 that don't need two modules sharing a
+  memory or table, or are constants that 3.0 allows and 2.0 didn't, which are taken on purpose.
+  7 million damaged modules under the sanitizers found nothing after the first fault was mended.
+- **Console** (`src/w4/`): everything the documentation has, but netplay's byte.
+- **Frontend**: the libretro core, and the app (built for AArch64, not run yet).
 
 ## Milestones
 
@@ -46,13 +46,33 @@ Read from the 67 files, without running them:
 
 ## Decisions
 
+- 2026-12-26: our own engine, from the specification. The reference runtime may be read closely and
+  ported with its ISC notice (`src/w4/LICENSE.wasm4`): its drawing, its sound, and its font as it is.
+  Downloads: WASM-4, the WebAssembly specification, its test suite, and WABT, kept outside the repository.
+- The native runtime is what this is compared with, since its sound is in whole samples and it runs without
+  a browser.
 - No fused multiply-add anywhere in the build (`-ffp-contract=off`): ARM would use it and x86-64 can't.
-- Options begin with `arq_wasm_`. The right stick moves the mouse, R and L click.
-- The core's states begin with a version, and one that doesn't fit is refused with nothing changed.
+- A NaN that arithmetic makes is always 0x7fc00000 (or its double), as computers differ in its sign.
+- A game may make 100 million loops round and calls a frame. Past that it is stopped, with a message.
+- Options begin with `arq_wasm_`. The right stick moves the mouse, R and L click. Until the mouse is first
+  used, games are told it is off the screen (0x7fff), as on the console.
+- The save file is the reference core's: two bytes of length, then the 1024.
+- States begin with a version. One that doesn't fit the game, or has numbers the console can't have, is
+  refused with nothing changed.
 
-## Open
+## Where this differs from the native runtime, on purpose
 
-- The engine: our own or an existing one. Whether the reference runtime may be read or ported, its
-  font included. What may be downloaded. (Asked 2026-12-26.)
-- The save file: 1024 bytes now. A game is also told how many bytes it saved, so the length has to be
-  kept somewhere: to be settled with the reference's own format.
+- A sprite or text that reaches past the memory's end draws colour 0 there, as in browsers. The native
+  runtime ends the program.
+- Sprites of no width don't crash it. Lines and ovals of absurd sizes count against the frame's limit.
+- Noise at notes so high that the runtime would never come back from them.
+
+## Where the two official runtimes differ: to decide
+
+The native one is followed for now.
+
+- The first frame: native keeps what start() drew, browsers clear it before the first update().
+- Noise: native's generator has 16 bits. In browsers it has 32, by accident of JavaScript, so the
+  noise is another sequence.
+- Lines: browsers halve the starting error without rounding, which can move dots of some lines by one.
+- Browsers mix in floating point, so their samples have more than 16 bits.
