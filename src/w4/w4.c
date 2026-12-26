@@ -185,7 +185,7 @@ static const struct WasmHostFunction given[] = {
 bool w4Load(struct W4* w, const uint8_t* data, size_t size) {
 	struct WasmHost const host = {
 		.functions = given, .functionCount = sizeof(given) / sizeof(*given),
-		.memoryModule = "env", .memoryName = "memory", .memory = w->memory, .memoryPages = 1, .memoryMax = 1, .user = w,
+		.memoryModule = "env", .memoryName = "memory", .memory = w->memory, .memoryPages = 1, .memoryMax = 1, .user = w, .interpret = w->interpret,
 	};
 	w4Unload(w);
 	w->game = wasmLoad(data, size, &host, w->why, sizeof(w->why));

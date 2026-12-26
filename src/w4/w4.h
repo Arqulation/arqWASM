@@ -79,6 +79,7 @@ struct W4 {
 	int16_t samples[W4_FRAME_SAMPLES * 2];
 
 	struct Wasm* game;
+	bool interpret;             // w4Load is to leave the recompiler out
 	int start, update;
 	int64_t most;               // of W4_FUEL that one of its functions has used so far
 	char why[160];              // it was stopped

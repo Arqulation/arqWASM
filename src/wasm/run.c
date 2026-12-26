@@ -11,7 +11,7 @@
 // bits of a NaN that arithmetic makes. Those are always the positive quiet one here. The build must not
 // join a multiplication and an addition (-ffp-contract=off).
 
-#include "internal.h"
+#include "jit.h"
 
 #include <math.h>
 #include <string.h>
@@ -53,6 +53,102 @@ SATURATE(satU64F, float, uint64_t, 0.0, 18446744073709551616.0, 0, UINT64_MAX)
 SATURATE(satI64D, double, int64_t, -9223372036854775808.0, 9223372036854775808.0, INT64_MIN, INT64_MAX)
 SATURATE(satU64D, double, uint64_t, 0.0, 18446744073709551616.0, 0, UINT64_MAX)
 
+// What a bulk instruction moves takes fuel too
+static enum WasmTrap spend(struct Wasm* w, uint32_t count) {
+	w->fuel -= count >> 6;
+	return w->fuel < 0 ? WASM_TOO_LONG : WASM_OK;
+}
+
+enum WasmTrap wasmBulk(struct Wasm* w, union WasmValue* fp, const union Word* pc) {
+	uint64_t const memorySize = (uint64_t) w->pages * WASM_PAGE;
+	bool const three = (pc->op >= OP_MEMORY_INIT && pc->op <= OP_MEMORY_FILL) || (pc->op >= OP_TABLE_GROW && pc->op <= OP_TABLE_INIT);
+	uint32_t const d = fp[pc->d].i, a = fp[pc->a].i, n = three ? fp[pc->b].i : 0;     // (else b is a table's number)
+	enum WasmTrap trap = WASM_OK;
+	switch (pc->op) {
+	case OP_MEMORY_GROW:
+		trap = spend(w, 1024);
+		if (!trap) {
+			fp[pc->d].i = wasmMemoryGrow(w, a);
+		}
+		return trap;
+	case OP_MEMORY_INIT:
+		trap = wasmMemoryInit(w, (uint32_t) pc[1].lo, d, a, n);
+		return trap ? trap : spend(w, n);
+	case OP_DATA_DROP:
+		w->dataDropped[pc[1].lo] = true;
+		return WASM_OK;
+	case OP_MEMORY_COPY:
+		if ((uint64_t) d + n > memorySize || (uint64_t) a + n > memorySize) {
+			return WASM_MEMORY_BOUNDS;
+		}
+		memmove(w->memory + d, w->memory + a, n);
+		return spend(w, n);
+	case OP_MEMORY_FILL:
+		if ((uint64_t) d + n > memorySize) {
+			return WASM_MEMORY_BOUNDS;
+		}
+		memset(w->memory + d, (uint8_t) a, n);
+		return spend(w, n);
+	case OP_TABLE_GET: {
+		const struct Table* const t = &w->tables[pc->b];
+		if (a >= t->size) {
+			return WASM_TABLE_BOUNDS;
+		}
+		fp[pc->d].l = t->elements[a];
+		return WASM_OK;
+	}
+	case OP_TABLE_SET: {
+		const struct Table* const t = &w->tables[pc->b];
+		if (a >= t->size) {
+			return WASM_TABLE_BOUNDS;
+		}
+		t->elements[a] = (uint32_t) fp[pc->d].l;
+		return WASM_OK;
+	}
+	case OP_TABLE_SIZE:
+		fp[pc->d].i = w->tables[pc->b].size;
+		return WASM_OK;
+	case OP_TABLE_GROW: {
+		uint32_t const before = wasmTableGrow(w, (uint32_t) pc[1].lo, n, (uint32_t) fp[pc->a].l);
+		trap = before != 0xffffffff ? spend(w, n) : WASM_OK;
+		if (!trap) {
+			fp[pc->d].i = before;
+		}
+		return trap;
+	}
+	case OP_TABLE_FILL: {
+		const struct Table* const t = &w->tables[pc[1].lo];
+		if ((uint64_t) d + n > t->size) {
+			return WASM_TABLE_BOUNDS;
+		}
+		trap = spend(w, n);
+		for (uint32_t i = 0; !trap && i < n; i++) {
+			t->elements[d + i] = (uint32_t) fp[pc->a].l;
+		}
+		return trap;
+	}
+	case OP_TABLE_COPY: {
+		const struct Table* const t = &w->tables[pc[1].lo], * const s = &w->tables[pc[1].hi];
+		if ((uint64_t) d + n > t->size || (uint64_t) a + n > s->size) {
+			return WASM_TABLE_BOUNDS;
+		}
+		trap = spend(w, n);
+		if (!trap) {
+			memmove(t->elements + d, s->elements + a, n * sizeof(*t->elements));
+		}
+		return trap;
+	}
+	case OP_TABLE_INIT:
+		trap = wasmTableInit(w, (uint32_t) pc[1].lo, pc[1].hi, d, a, n);
+		return trap ? trap : spend(w, n);
+	case OP_ELEM_DROP:
+		w->elementsDropped[pc[1].lo] = true;
+		return WASM_OK;
+	default:
+		return WASM_UNREACHABLE;
+	}
+}
+
 enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, int64_t* fuel) {
 	const struct Function* f = &w->functions[function];
 	uint32_t const params = f->params, results = f->results;
@@ -60,6 +156,16 @@ enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, in
 	if (f->host) {
 		enum WasmTrap const trap = f->host->call(w, values);
 		*fuel = w->fuel;
+		return trap;
+	}
+
+	if (w->jit) {
+		memcpy(w->stack, values, params * sizeof(*values));
+		enum WasmTrap const trap = wasmJitRun(w, f);
+		if (!trap) {
+			memcpy(values, w->stack, results * sizeof(*values));
+		}
+		*fuel = w->fuel < 0 ? 0 : w->fuel;
 		return trap;
 	}
 
@@ -460,81 +566,18 @@ enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, in
 		NEXT;
 	op_OP_UNREACHABLE: TRAP(WASM_UNREACHABLE);
 
-	// --- Memory and tables, in bulk (which take fuel by their length)
-#define BULK(count) do { w->fuel -= (count) >> 6; if (w->fuel < 0) TRAP(WASM_TOO_LONG); } while (0)
 	op_OP_MEMORY_SIZE: fp[pc->d].i = w->pages; GO(1);
-	op_OP_MEMORY_GROW:
-		BULK(1024);
-		fp[pc->d].i = wasmMemoryGrow(w, fp[pc->a].i);
+	op_OP_MEMORY_GROW: op_OP_TABLE_GET: op_OP_TABLE_SET: op_OP_TABLE_SIZE:
+		trap = wasmBulk(w, fp, pc);
+		if (trap) goto stop;
 		memory = w->memory;
 		memorySize = (uint64_t) w->pages * WASM_PAGE;
 		GO(1);
-	op_OP_MEMORY_INIT:
-		trap = wasmMemoryInit(w, (uint32_t) pc[1].lo, fp[pc->d].i, fp[pc->a].i, fp[pc->b].i);
+	op_OP_MEMORY_INIT: op_OP_DATA_DROP: op_OP_MEMORY_COPY: op_OP_MEMORY_FILL: op_OP_TABLE_GROW:
+	op_OP_TABLE_FILL: op_OP_TABLE_COPY: op_OP_TABLE_INIT: op_OP_ELEM_DROP:
+		trap = wasmBulk(w, fp, pc);
 		if (trap) goto stop;
-		BULK(fp[pc->b].i);
 		GO(2);
-	op_OP_DATA_DROP: w->dataDropped[pc[1].lo] = true; GO(2);
-	op_OP_MEMORY_COPY: {
-		uint32_t const d = fp[pc->d].i, s = fp[pc->a].i, n = fp[pc->b].i;
-		if ((uint64_t) d + n > memorySize || (uint64_t) s + n > memorySize) TRAP(WASM_MEMORY_BOUNDS);
-		memmove(memory + d, memory + s, n);
-		BULK(n);
-		GO(2);
-	}
-	op_OP_MEMORY_FILL: {
-		uint32_t const d = fp[pc->d].i, n = fp[pc->b].i;
-		if ((uint64_t) d + n > memorySize) TRAP(WASM_MEMORY_BOUNDS);
-		memset(memory + d, (uint8_t) fp[pc->a].i, n);
-		BULK(n);
-		GO(2);
-	}
-	op_OP_TABLE_GET: {
-		const struct Table* const t = &w->tables[pc->b];
-		uint32_t const i = fp[pc->a].i;
-		if (i >= t->size) TRAP(WASM_TABLE_BOUNDS);
-		fp[pc->d].l = t->elements[i];
-		GO(1);
-	}
-	op_OP_TABLE_SET: {
-		const struct Table* const t = &w->tables[pc->b];
-		uint32_t const i = fp[pc->a].i;
-		if (i >= t->size) TRAP(WASM_TABLE_BOUNDS);
-		t->elements[i] = (uint32_t) fp[pc->d].l;
-		GO(1);
-	}
-	op_OP_TABLE_SIZE: fp[pc->d].i = w->tables[pc->b].size; GO(1);
-	op_OP_TABLE_GROW: {
-		uint32_t const n = fp[pc->b].i;
-		uint32_t const before = wasmTableGrow(w, (uint32_t) pc[1].lo, n, (uint32_t) fp[pc->a].l);
-		if (before != 0xffffffff) BULK(n);
-		fp[pc->d].i = before;
-		GO(2);
-	}
-	op_OP_TABLE_FILL: {
-		const struct Table* const t = &w->tables[pc[1].lo];
-		uint32_t const at = fp[pc->d].i, n = fp[pc->b].i;
-		if ((uint64_t) at + n > t->size) TRAP(WASM_TABLE_BOUNDS);
-		BULK(n);
-		for (uint32_t i = 0; i < n; i++) {
-			t->elements[at + i] = (uint32_t) fp[pc->a].l;
-		}
-		GO(2);
-	}
-	op_OP_TABLE_COPY: {
-		const struct Table* const t = &w->tables[pc[1].lo], * const s = &w->tables[pc[1].hi];
-		uint32_t const to_ = fp[pc->d].i, from = fp[pc->a].i, n = fp[pc->b].i;
-		if ((uint64_t) to_ + n > t->size || (uint64_t) from + n > s->size) TRAP(WASM_TABLE_BOUNDS);
-		BULK(n);
-		memmove(t->elements + to_, s->elements + from, n * sizeof(*t->elements));
-		GO(2);
-	}
-	op_OP_TABLE_INIT:
-		trap = wasmTableInit(w, (uint32_t) pc[1].lo, pc[1].hi, fp[pc->d].i, fp[pc->a].i, fp[pc->b].i);
-		if (trap) goto stop;
-		BULK(fp[pc->b].i);
-		GO(2);
-	op_OP_ELEM_DROP: w->elementsDropped[pc[1].lo] = true; GO(2);
 
 stop:
 	if (!trap) {

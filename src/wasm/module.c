@@ -6,7 +6,7 @@
 // A module read (the specification's chapter 5, Binary Format) and checked (chapter 3, Validation), joined
 // to the host, and started. Anything wrong with it leaves through wasmFail.
 
-#include "internal.h"
+#include "jit.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -704,6 +704,8 @@ static bool load(struct Wasm* w, const uint8_t* data, size_t size) {
 	return true;
 }
 
+bool wasmCompiled(const struct Wasm* w) { return w->jit != NULL; }
+
 struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* host, char* error, size_t errorSize) {
 	struct Wasm* const w = calloc(1, sizeof(*w));
 	if (!w) {
@@ -717,6 +719,9 @@ struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* h
 	if (!load(w, data, size)) {
 		wasmFree(w);
 		return NULL;
+	}
+	if (!host->interpret) {
+		wasmJitCompile(w);
 	}
 	return w;
 }
@@ -736,6 +741,7 @@ void wasmFree(struct Wasm* w) {
 		free(w->elements[i].values);
 		free(w->elements[i].functions);
 	}
+	wasmJitFree(w);
 	if (w->memory != w->host.memory) {
 		free(w->memory);
 	}

@@ -62,6 +62,8 @@ struct Function {
 	uint32_t locals;            // with the parameters
 	uint32_t frame;             // places its frame takes
 	uint32_t codeAt;            // where in the words it starts, while they may still move
+	uint32_t words;             // how many it has
+	const void* native;         // compiled (jit.c)
 	bool declared;              // ref.func may name it
 };
 
@@ -146,6 +148,11 @@ struct Wasm {
 	struct CallFrame* calls;
 	int64_t fuel;
 
+	// Compiled code, or NULL; where it keeps registers over calls, and the ends of that and of the stack
+	struct JitCode* jit;
+	uint8_t* saves, * savesEnd;
+	union WasmValue* stackEnd;
+
 	// Loading
 	const uint8_t* p, * end;
 	jmp_buf failed;
@@ -170,5 +177,7 @@ enum WasmTrap wasmMemoryInit(struct Wasm* w, uint32_t segment, uint32_t to, uint
 enum WasmTrap wasmTableInit(struct Wasm* w, uint32_t table, uint32_t segment, uint32_t to, uint32_t from, uint32_t count);
 uint32_t wasmTableGrow(struct Wasm* w, uint32_t table, uint32_t by, uint32_t value);
 uint32_t wasmMemoryGrow(struct Wasm* w, uint32_t by);
+// The instructions on memory and tables in bulk, OP_MEMORY_GROW to OP_ELEM_DROP, with the fuel they take
+enum WasmTrap wasmBulk(struct Wasm* w, union WasmValue* fp, const union Word* pc);
 
 #endif

@@ -7,7 +7,8 @@
 
 // A WebAssembly engine, written from the W3C's specification: version 2.0 without the vector
 // instructions. A module is checked whole when it is loaded, and each function translated into code for
-// the interpreter (run.c) as it is checked (code.c). It knows nothing of the console it runs in.
+// the interpreter (run.c) as it is checked (code.c), from which the recompiler makes the processor's own
+// (jit.c and a64/). It knows nothing of the console it runs in.
 //
 // Between two calls all there is of a running module is its memory, globals, tables and which segments it
 // has dropped: a state is those, and the same on every computer.
@@ -60,12 +61,15 @@ struct WasmHost {
 	uint32_t tableSize, tableMax;
 	uint32_t pageLimit;         // the most pages a memory of the module's own may grow to
 	void* user;
+	bool interpret;             // don't compile it, though there is a recompiler
 };
 
 // The module in data checked and joined to the host, ready for wasmReset; NULL with why in error.
 // Error begins "unsupported" when it is WebAssembly, but uses a part this engine hasn't got.
 struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* host, char* error, size_t errorSize);
 void wasmFree(struct Wasm* w);
+// Whether it runs as compiled code; either way it does the same
+bool wasmCompiled(const struct Wasm* w);
 
 // Globals, tables and segments as at the start, and the data copied to memory. The host's memory is
 // otherwise left alone; one of the module's own is cleared. The start section's function isn't run yet.

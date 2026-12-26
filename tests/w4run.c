@@ -6,10 +6,12 @@
 //   hashes        a line for each frame: its number and the hashes of its picture and its sound
 //   states        saves and loads a state all the time and checks that the game goes on the same
 //   ppm=PREFIX    pictures at a tenth, a half and the end, as PREFIX-FRAME.ppm
+//   interpret     without the recompiler
 //   seed=N        other input; idle for none
 
 #include "w4/w4.h"
 #include "w4input.h"
+#include "wasm/wasm.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,21 +50,27 @@ int main(int argc, char** argv) {
 	bool hashes = false, states = false, idle = false;
 	const char* prefix = NULL;
 	uint32_t seed = 1;
+	static struct W4 w;
 	for (int i = 3; i < argc; i++) {
 		hashes |= !strcmp(argv[i], "hashes");
 		states |= !strcmp(argv[i], "states");
 		idle |= !strcmp(argv[i], "idle");
+		w.interpret |= !strcmp(argv[i], "interpret");
 		prefix = !strncmp(argv[i], "ppm=", 4) ? argv[i] + 4 : prefix;
 		seed = !strncmp(argv[i], "seed=", 5) ? (uint32_t) atoi(argv[i] + 5) : seed;
 	}
-	static struct W4 w;
 	size_t size;
 	uint8_t* const game = readFile(argv[1], &size);
+	struct timespec loading;
+	clock_gettime(CLOCK_MONOTONIC, &loading);
 	if (!w4Load(&w, game, size)) {
 		printf("REFUSED %s\n", w.why);
 		return 1;
 	}
 	free(game);
+	struct timespec loaded;
+	clock_gettime(CLOCK_MONOTONIC, &loaded);
+	bool const compiled = wasmCompiled(w.game);
 	w4Power(&w);
 	size_t const stateSize = w4StateSize(&w);
 	uint8_t* const state = malloc(stateSize), * const after = malloc(stateSize), * const again = malloc(stateSize);
@@ -109,8 +117,9 @@ int main(int argc, char** argv) {
 		}
 		colours |= seen;
 	}
-	printf("%s picture %016llx sound %016llx colours %x state %zu average %.1f us slowest %.1f us fuel %lld%s", w.stopped ? "STOPPED" : "ok", (unsigned long long) whole,
-		(unsigned long long) sound, colours, stateSize, (double) all / frames / 1000, (double) slowest / 1000, (long long) w.most, states ? different ? " STATES DIFFER" : " states same" : "");
+	printf("%s picture %016llx sound %016llx colours %x state %zu average %.1f us slowest %.1f us fuel %lld %s in %.1f ms%s", w.stopped ? "STOPPED" : "ok", (unsigned long long) whole,
+		(unsigned long long) sound, colours, stateSize, (double) all / frames / 1000, (double) slowest / 1000, (long long) w.most, compiled ? "compiled" : "interpreted",
+		(double) (loaded.tv_sec - loading.tv_sec) * 1e3 + (double) (loaded.tv_nsec - loading.tv_nsec) / 1e6, states ? different ? " STATES DIFFER" : " states same" : "");
 	printf(w.stopped ? " (%s)\n" : "\n", w.why);
 	w4Unload(&w);
 	free(state), free(after), free(again);

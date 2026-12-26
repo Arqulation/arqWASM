@@ -1191,6 +1191,7 @@ void wasmTranslate(struct Wasm* w, struct Function* f, const uint8_t* end) {
 		kept->blocks = wasmRoom(w, kept->blockRoom, sizeof(*kept->blocks));
 		kept->fixups = wasmRoom(w, kept->fixupRoom, sizeof(*kept->fixups));
 		translate(kept, end);
+		f->words = (uint32_t) w->codeSize - f->codeAt;
 		good = true;
 	}
 	memcpy(&w->failed, &outer, sizeof(outer));
