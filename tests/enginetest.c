@@ -2,7 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// enginetest: what the specification's tests don't ask of the engine: that endless loops stop.
+// enginetest: what the specification's tests don't ask of the engine: that endless loops stop, and
+// that a full stack is found at the same call compiled and interpreted.
 
 #include "wasm/wasm.h"
 
@@ -16,6 +17,14 @@ static const uint8_t byTable[] = {    // loop (result i32) local.get 0 br_table 
 };
 static const uint8_t onItself[] = {   // a function that only calls itself
 	0, 'a', 's', 'm', 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 0x10, 0, 0x0b,
+};
+
+// 0: calls 1, then itself with one less until it is 0. 1: calls 2. 2: nothing. Each has as many locals as deeper() says
+static uint8_t deep[] = {
+	0, 'a', 's', 'm', 1, 0, 0, 0, 1, 8, 2, 0x60, 1, 0x7f, 0, 0x60, 0, 0, 3, 4, 3, 0, 1, 1, 10, 32, 3,
+	18, 1, 0, 0x7f, 0x10, 1, 0x20, 0, 0x04, 0x40, 0x20, 0, 0x41, 1, 0x6b, 0x10, 0, 0x0b, 0x0b,
+	6, 1, 0, 0x7f, 0x10, 2, 0x0b,
+	4, 1, 0, 0x7f, 0x0b,
 };
 
 static int failures;
@@ -34,10 +43,50 @@ static void stops(const uint8_t* module, size_t size, enum WasmTrap wanted, cons
 	wasmFree(w);
 }
 
+static enum WasmTrap deeper(int outer, int inner, uint32_t calls, bool interpret, int64_t* left) {
+	deep[29] = (uint8_t) outer, deep[48] = deep[55] = (uint8_t) inner;
+	struct WasmHost const host = { .pageLimit = 1 };
+	char error[200] = "";
+	union WasmValue values[1] = { { .l = calls } };
+	*left = 1000000;
+	struct Wasm* const w = wasmLoad(deep, sizeof(deep), &host, error, sizeof(error));
+	if (!w || wasmReset(w)) {
+		printf("FAILED: a deep stack: %s\n", error);
+		failures++;
+		return WASM_OK;
+	}
+	wasmInterpret(w, interpret);
+	enum WasmTrap const trap = wasmCall(w, 0, values, left);
+	wasmFree(w);
+	return trap;
+}
+
+static void fillsAlike(int outer, int inner) {
+	int64_t left, other;
+	uint32_t low = 0, high = 100000;    // the most calls that there is room for, and one too many
+	while (high - low > 1) {
+		uint32_t const middle = (low + high) / 2;
+		*(deeper(outer, inner, middle, true, &left) ? &high : &low) = middle;
+	}
+	bool same = low > 100;
+	for (uint32_t calls = low - 5; calls < high + 5; calls++) {
+		enum WasmTrap const trap = deeper(outer, inner, calls, true, &left);
+		same = same && trap == (calls > low ? WASM_STACK_FULL : WASM_OK) && deeper(outer, inner, calls, false, &other) == trap && left == other;
+	}
+	if (!same) {
+		printf("FAILED: a stack full after %u calls with %d and %d locals\n", low, outer, inner);
+		failures++;
+	}
+}
+
 int main(void) {
 	stops(toItself, sizeof(toItself), WASM_TOO_LONG, "a branch to itself");
 	stops(byTable, sizeof(byTable), WASM_TOO_LONG, "a table's branch back");
 	stops(onItself, sizeof(onItself), WASM_STACK_FULL, "a function that calls itself");
+	fillsAlike(0, 0);
+	fillsAlike(20, 1);
+	fillsAlike(20, 100);
+	fillsAlike(3, 120);
 	printf(failures ? "%d failed\n" : "all passed\n", failures);
 	return failures != 0;
 }

@@ -60,6 +60,9 @@ struct JitCode {
 	struct Sites branches, traps;
 	uint64_t* checked;          // by web: how far past it memory was found to be there, and in which block
 	uint32_t* checkedIn;
+	uint32_t block;
+	uint32_t flagsWeb;          // a compare's result that is in the flags alone, and the condition for it
+	int flagsCondition;
 };
 
 enum { TRAP_GIVEN = WASM_TRAPS };   // the trap whose number is in w0 already
@@ -340,6 +343,20 @@ struct Address {
 	uint32_t offset;
 };
 
+// How far past an address memory is known to be there. What was found in a block holds in it until the
+// address changes; and where every way comes through that block, if the address is only ever made in one place.
+static uint64_t known(const struct JitCode* c, uint32_t web) {
+	uint32_t const in = c->checkedIn[web];
+	if (!c->checked[web] || in == c->block) {
+		return c->checked[web];
+	}
+	uint32_t b = c->block;
+	for (int i = 0; i < 100 && b > in && c->j->webs[web].makers == 1; i++) {
+		b = c->j->blocks[b].before;
+	}
+	return b == in ? c->checked[web] : 0;
+}
+
 // Finds that size bytes at the address are there, or traps. S0, S1 and S2 may be lost, but not an address
 // that is in S0 until it is used.
 static struct Address address(struct JitCode* c, const struct Operand* p, uint32_t offset, uint32_t size) {
@@ -356,8 +373,9 @@ static struct Address address(struct JitCode* c, const struct Operand* p, uint32
 		return (struct Address) { MEMORY, -1, (uint32_t) at };
 	}
 	int const a = take(c, p, S0);
-	if (c->checked[p->web] < reach) {
+	if (known(c, p->web) < reach) {
 		c->checked[p->web] = reach;
+		c->checkedIn[p->web] = c->block;
 		if (most && reach > most) {
 			trap(c, WASM_MEMORY_BOUNDS);
 		} else if (most) {
@@ -930,7 +948,38 @@ static struct AtGlobal global(struct JitCode* c, uint32_t i) {
 	return (struct AtGlobal) { S1, i * 8 };
 }
 
-static void instruction(struct JitCode* c, const struct Inst* in, const struct Kept* kept, bool* pairs) {
+// Whether a compare's result is only wanted by instructions that can take it from the flags, before the
+// flags change
+static bool staysInFlags(const struct Jit* j, const struct Inst* in, uint32_t web) {
+	uint32_t left = j->webs[web].uses;
+	const struct Inst* const end = j->insts + j->blocks[in->block].end;
+	for (const struct Inst* next = in + 1; left && next < end; next++) {
+		const struct Operand* const q = &j->operands[next->operands];
+		int const op = j->code[next->at].op;
+		bool const takesIt = op == OP_BR_IF || op == OP_BR_IFNOT || op == OP_SELECT;
+		if (takesIt) {
+			if (q[op == OP_SELECT ? 2 : 0].web != web || (op == OP_SELECT && (q[0].web == web || q[1].web == web))) {
+				return false;
+			}
+			left--;
+			continue;
+		}
+		int const which = op >= 0x67 && op <= 0x78 ? op - 0x67 : op >= 0x79 && op <= 0x8a ? op - 0x79 : -1;
+		bool const keeps = op == OP_MOVE || op == OP_CONST || op == OP_GLOBAL_GET || op == OP_GLOBAL_SET32 || op == OP_GLOBAL_SET64 ||
+			(which >= 0 && (which < 6 || which > 9)) || (op >= 0x8b && op <= 0xa6) || (op >= OP_I32_IMM && op < OP_I32_CMP_IMM);
+		for (uint32_t o = 0; o < next->operandCount; o++) {
+			if (q[o].web == web) {
+				return false;
+			}
+		}
+		if (!keeps) {
+			return false;
+		}
+	}
+	return !left && j->webs[web].uses && j->webs[web].makers == 1;
+}
+
+static void instruction(struct JitCode* c, const struct Inst* in, const struct Kept* kept) {
 	const struct Jit* const j = c->j;
 	const union Word* const pc = j->code + in->at;
 	const struct Operand* const p = &j->operands[in->operands];
@@ -942,22 +991,11 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 		store(c, pc, p);
 	} else if (isCompare(op)) {
 		int const condition = compare(c, pc, p);
-		// The next instruction may be all that wants to know, and then the flags will do
 		const struct Operand* const result = p + in->operandCount - 1;
-		const struct Inst* const next = in + 1;
-		const union Word* const after = j->code + next->at;
-		if (webOf(c, result)->uses == 1 && in + 1 < j->insts + j->blocks[in->block].end) {
-			const struct Operand* const q = &j->operands[next->operands];
-			if ((after->op == OP_BR_IF || after->op == OP_BR_IFNOT) && q->web == result->web) {
-				branch(c, after->op == OP_BR_IF ? condition : condition ^ 1, next->at, after[1].lo);
-				*pairs = true;
-				return;
-			}
-			if (after->op == OP_SELECT && q[2].web == result->web && q[0].web != result->web && q[1].web != result->web) {
-				choose(c, q, condition);
-				*pairs = true;
-				return;
-			}
+		if (staysInFlags(j, in, result->web)) {
+			c->flagsWeb = result->web;
+			c->flagsCondition = condition;
+			return;
 		}
 		int const d = place(c, result, S0);
 		a64_cset_w(&c->e, d, condition);
@@ -1015,6 +1053,10 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 			branch(c, A64_AL, in->at, pc[1].lo);
 			break;
 		case OP_BR_IF: case OP_BR_IFNOT:
+			if (p->web == c->flagsWeb) {
+				branch(c, op == OP_BR_IF ? c->flagsCondition : c->flagsCondition ^ 1, in->at, pc[1].lo);
+				break;
+			}
 			branchOnZero(c, op == OP_BR_IFNOT, take(c, p, S0), in->at, pc[1].lo);
 			break;
 		case OP_BR_TABLE:
@@ -1047,6 +1089,10 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 			call(c, pc, in);
 			break;
 		case OP_SELECT:
+			if (p[2].web == c->flagsWeb) {
+				choose(c, p, c->flagsCondition);
+				break;
+			}
 			a64_cmp_w_imm(&c->e, take(c, p + 2, S0), 0);
 			choose(c, p, A64_NE);
 			break;
@@ -1103,6 +1149,7 @@ bool backendFunction(struct JitCode* c, const struct Jit* j) {
 	c->j = j;
 	c->branches.count = c->traps.count = 0;
 	c->crossing = 0;
+	c->flagsWeb = NO_WEB;
 	size_t const calls = c->calls.count;
 	c->blocks = calloc(j->blockCount + 1, sizeof(*c->blocks));
 	c->checked = calloc(j->webCount + 1, sizeof(*c->checked));
@@ -1120,24 +1167,15 @@ bool backendFunction(struct JitCode* c, const struct Jit* j) {
 			continue;
 		}
 		c->blocks[b] = c->e.p;
+		c->block = b;
 		for (uint32_t i = j->blocks[b].first; i < j->blocks[b].end; i++) {
-			bool pairs = false;
 			const struct Inst* const in = &j->insts[i];
-			// (What was found of an address holds within a block, until it changes)
-			for (uint32_t o = 0; o < in->operandCount; o++) {
-				uint32_t const web = j->operands[in->operands + o].web;
-				if (c->checkedIn[web] != b + 1) {
-					c->checkedIn[web] = b + 1;
-					c->checked[web] = 0;
-				}
-			}
-			instruction(c, in, &kept, &pairs);
+			instruction(c, in, &kept);
 			for (uint32_t o = 0; o < in->operandCount; o++) {
 				if (j->operands[in->operands + o].made) {
 					c->checked[j->operands[in->operands + o].web] = 0;
 				}
 			}
-			i += pairs;
 		}
 	}
 	for (uint32_t why = 1; good && why <= TRAP_GIVEN; why++) {

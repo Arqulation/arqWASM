@@ -285,6 +285,35 @@ static bool guess(struct Jit* j, const uint32_t* lasts) {
 	return good;
 }
 
+// WebAssembly's branches back only go to the start of a loop they are in, so the blocks before one in the
+// code are all that need looking at
+static void findBefore(struct Jit* j) {
+	for (uint32_t b = 1; b < j->blockCount; b++) {
+		j->blocks[b].before = NO_WEB;
+	}
+	for (uint32_t b = 0; b < j->blockCount; b++) {
+		uint32_t const at = j->insts[j->blocks[b].end - 1].at, ways = jitBranchCount(j->code + at);
+		for (uint32_t i = 0; j->blocks[b].reached && i <= ways; i++) {
+			if (i == ways && !goesOn(j->code[at].op)) {
+				break;
+			}
+			uint32_t const to = i == ways ? b + 1 : j->blockAt[jitBranchTarget(j->code + at, at, i)];
+			if (to <= b) {
+				continue;
+			}
+			uint32_t a = j->blocks[to].before, c = b;
+			while (a != NO_WEB && a != c) {
+				if (a > c) {
+					a = j->blocks[a].before;
+				} else {
+					c = j->blocks[c].before;
+				}
+			}
+			j->blocks[to].before = c;
+		}
+	}
+}
+
 static bool findBlocks(struct Work* k) {
 	struct Jit* const j = &k->j;
 	bool* const starts = calloc(j->words + 1, 1);
@@ -360,6 +389,7 @@ static bool findBlocks(struct Work* k) {
 		}
 	}
 	bool const good = guess(j, lasts);
+	findBefore(j);
 	free(lasts);
 	return good;
 }

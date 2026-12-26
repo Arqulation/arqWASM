@@ -49,6 +49,7 @@ struct Crossing {
 struct JitBlock {
 	uint32_t first, end;        // instructions
 	double weight;              // how often it runs, at a guess
+	uint32_t before;            // the last block that every way here goes through (the first block: itself)
 	bool reached;
 };
 
