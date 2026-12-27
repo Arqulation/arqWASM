@@ -13,6 +13,7 @@ Where the core stands, what comes next, and what was decided and why.
   drawing calls and 518,000 tones. The library's 67 games give the same picture and sound in every frame
   compared, on two sets of made-up input: a minute each, and 5 to 20 seconds for the slowest.
 - **ARM**: the 67 games give the same on AArch64 and ARMv7, with a state saved and loaded at every frame or not.
+  Without states, checked again on 2026-12-27 with the present engine (900 frames each).
 - **Recompiler** (`src/wasm/jit.c`, `a64/backend.c`): AArch64. The specification's tests end as they do
   interpreted; 48,700 damaged modules gave the same results, traps, fuel, memory and states both ways; so
   do the 67 games, for 30 seconds each (5 for the heaviest).
@@ -30,7 +31,11 @@ Where the core stands, what comes next, and what was decided and why.
   and in two, and two cores that guess each other's input wrong and go back: every frame that counts has
   the picture, sound and state of a plain run. One of the two cores was compiled and the other interpreted
   on AArch64, and AArch64 and x86-64 give the same hashes, states included. A core that forgets the mouse
-  when it loads a state fails in every game. Not tried in RetroArch's own netplay.
+  when it loads a state fails in every game.
+- **RetroArch and the app** with the present recompiler, on a Pi 5 without a display or sound: four games ran in
+  both. RetroArch's run-ahead (one core and two) and rewind buffer were on without trouble; nothing was rewound.
+  Its netplay between two copies on one computer joined and ran 3000 frames in three games, without input;
+  RetroArch's log had no fault, but may not tell of one.
 - **Frontends**: the 67 games replay the same from a state through the libretro core (AArch64). Three were
   run in RetroArch and in the app, without a display.
 
