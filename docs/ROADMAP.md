@@ -2,7 +2,7 @@
 
 Where the core stands, what comes next, and what was decided and why.
 
-## Where it stands (2026-12-26)
+## Where it stands (2026-12-27)
 
 - **Engine** (`src/wasm/`): written from the W3C's specification, WebAssembly 2.0 without vectors. Of the
   specification's tests as they were for 2.0, 24205 pass. The 22 that don't need two modules sharing a
@@ -19,13 +19,12 @@ Where the core stands, what comes next, and what was decided and why.
 - **Speed** on a Cortex-A76 (Pi 5), milliseconds a frame, interpreted and compiled: the heaviest game 61 and
   6.1, then 24 and 2.0, 22 and 2.7, 17 and 1.7, 13 and 1.5. Compiling takes 1 to 8 ms, at load. The heaviest
   has a frame of 62 ms. The native runtime's interpreter is as slow as this one.
-- **Speed** on a Cortex-A55 (RK3566), compiled, 900 frames: 65 of the 67 games average under 10 ms. The
-  heaviest averages 30.0 ms, with a frame of 285 ms, and another 21.9 ms: both too slow for 60 frames a
-  second. A third averages 8.8 ms with a frame of 31 ms. Compiling takes at most 24 ms among the slowest games.
-  That was before small functions were put where they are called, blocks weighed by how often they run, and
-  repeated address checks and compares dropped. On another device's little cores (Retroid Pocket Classic),
-  before and after: 27.2 and 20.4 ms, 19.3 and 12.1, 8.6 and 6.8; loading takes up to 81 ms, from 24. The
-  games' results stayed the same, with a state saved and loaded at every frame too. To measure again on the RK3566.
+- **Speed** on a Cortex-A55 (RK3566), compiled, 900 frames: 66 of the 67 games average under 14 ms, and 65
+  under 8. The heaviest averages 22.7 ms, with a frame of 206 ms: too slow for 60 frames a second. The next
+  averages 13.5 ms (slowest frame 20), and one that averages 7.4 has a frame of 25. Compiling takes up to
+  100 ms, at load. Before small functions were put where they are called, blocks weighed by how often they
+  run, and repeated address checks and compares dropped, the heaviest two took 30.0 and 21.9 ms, and
+  compiling took less. Picture and sound are the same as before in all 67.
 - **Frontends**: the 67 games replay the same from a state through the libretro core (AArch64). Three were
   run in RetroArch and in the app, without a display.
 
