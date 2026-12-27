@@ -71,6 +71,11 @@ add_executable(coretest tests/coretest.c)
 target_include_directories(coretest PRIVATE arqulators/libretro)
 target_link_libraries(coretest ZLIB::ZLIB dl)
 
+# Rewind, run-ahead and netplay as frontends do them, through the libretro core
+add_executable(rolltest tests/rolltest.c)
+target_include_directories(rolltest PRIVATE arqulators/libretro)
+target_link_libraries(rolltest dl m)
+
 # Runs a game without a frontend, on made-up input: a line of hashes a frame, pictures, and how long it took
 add_executable(w4run tests/w4run.c)
 target_link_libraries(w4run arq_wasm)

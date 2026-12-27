@@ -25,6 +25,12 @@ Where the core stands, what comes next, and what was decided and why.
   100 ms, at load. Before small functions were put where they are called, blocks weighed by how often they
   run, and repeated address checks and compares dropped, the heaviest two took 30.0 and 21.9 ms, and
   compiling took less. Picture and sound are the same as before in all 67.
+- **Rewind, run-ahead and netplay** (`tests/rolltest.c`): through the libretro core, all 67 games on made-up
+  input, 600 frames each (150 for the six heaviest). Going back and on again, frames run ahead in one core
+  and in two, and two cores that guess each other's input wrong and go back: every frame that counts has
+  the picture, sound and state of a plain run. One of the two cores was compiled and the other interpreted
+  on AArch64, and AArch64 and x86-64 give the same hashes, states included. A core that forgets the mouse
+  when it loads a state fails in every game. Not tried in RetroArch's own netplay.
 - **Frontends**: the 67 games replay the same from a state through the libretro core (AArch64). Three were
   run in RetroArch and in the app, without a display.
 
