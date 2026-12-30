@@ -41,18 +41,7 @@ struct Work {
 	bool failed;
 };
 
-uint32_t jitWords(const union Word* pc) {
-	switch (pc->op) {
-	case OP_CONST: case OP_BR: case OP_BR_IF: case OP_BR_IFNOT: case OP_CALL: case OP_CALL_INDIRECT: case OP_SELECT:
-	case OP_MEMORY_INIT: case OP_DATA_DROP: case OP_MEMORY_COPY: case OP_MEMORY_FILL:
-	case OP_TABLE_GROW: case OP_TABLE_FILL: case OP_TABLE_COPY: case OP_TABLE_INIT: case OP_ELEM_DROP:
-		return 2;
-	case OP_BR_TABLE:
-		return 3 + (uint32_t) pc[1].lo;
-	default:
-		return (pc->op >= 0x28 + OP_FAR && pc->op <= 0x3e + OP_FAR) || pc->op >= OP_BR_CMP ? 2 : 1;
-	}
-}
+uint32_t jitWords(const union Word* pc) { return wasmWords(pc); }
 
 static bool isBranch(int op) { return (op >= OP_BR && op <= OP_BR_IFNOT) || op >= OP_BR_CMP; }
 static bool goesOn(int op) { return op != OP_BR && op != OP_BR_TABLE && !(op >= OP_RETURN && op <= OP_RETURN_N) && op != OP_UNREACHABLE; }

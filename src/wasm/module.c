@@ -722,6 +722,7 @@ struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* h
 		return NULL;
 	}
 	wasmJitCompile(w);
+	wasmJoin(w);
 	return w;
 }
 

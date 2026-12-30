@@ -149,6 +149,109 @@ enum WasmTrap wasmBulk(struct Wasm* w, union WasmValue* fp, const union Word* pc
 	}
 }
 
+// --- Pairs in one
+//
+// The pairs that run most in the slowest games, without the jump between the two. Only the first one's op
+// is changed, so a branch to the second finds it as it was, and both keep their words. Each line has the two
+// ops, what the first does with the words it takes, and what the second does and where it goes.
+#define IM(value) { uint32_t const a = fp[pc->a].i, b = (uint32_t) (int16_t) pc->b; fp[pc->d].i = (value); }
+#define RR(value) { uint32_t const a = fp[pc->a].i, b = fp[pc->b].i; fp[pc->d].i = (value); }
+#define FL(out, in, type, value) { type const a = fp[pc->a].in, b = fp[pc->b].in; fp[pc->d].out = (value); }
+#define LD(out, type) { \
+		uint64_t const at = (uint64_t) fp[pc->a].i + pc->b; \
+		type v; \
+		if (__builtin_expect(at + sizeof(v) > memorySize, 0)) TRAP(WASM_MEMORY_BOUNDS); \
+		memcpy(&v, memory + at, sizeof(v)); \
+		fp[pc->d].out = v; \
+	}
+#define ST(in, type) { \
+		uint64_t const at = (uint64_t) fp[pc->a].i + pc->d; \
+		type const v = (type) fp[pc->b].in; \
+		if (__builtin_expect(at + sizeof(v) > memorySize, 0)) TRAP(WASM_MEMORY_BOUNDS); \
+		memcpy(memory + at, &v, sizeof(v)); \
+	}
+#define MV fp[pc->d].l = fp[pc->a].l;
+#define CN fp[pc->d].l = pc[1].whole;
+#define SE fp[pc->d].l = fp[fp[pc[1].lo].i ? pc->a : pc->b].l;
+#define IFNOT if (!fp[pc->a].i) JUMP(pc[1].lo);
+#define IF if (fp[pc->a].i) JUMP(pc[1].lo);
+#define ADD_ (OP_I32_IMM + 0)
+#define AND_ (OP_I32_IMM + 7)
+#define SHL_ (OP_I32_IMM + 10)
+#define SHR_ (OP_I32_IMM + 12)
+#define PAIRS(X) \
+	X(0, ADD_, ADD_, IM(a + b) pc += 1, IM(a + b) GO(1)) \
+	X(1, ADD_, OP_BR, IM(a + b) pc += 1, JUMP(pc[1].lo)) \
+	X(2, OP_BR_IFNOT, ADD_, IFNOT pc += 2, IM(a + b) GO(1)) \
+	X(3, 0x2d, 0x3a, LD(i, uint8_t) pc += 1, ST(i, uint8_t) GO(1)) \
+	X(4, 0x3a, OP_BR_IFNOT, ST(i, uint8_t) pc += 1, IFNOT GO(2)) \
+	X(5, 0x3a, ADD_, ST(i, uint8_t) pc += 1, IM(a + b) GO(1)) \
+	X(6, 0x6a, 0x2d, RR(a + b) pc += 1, LD(i, uint8_t) GO(1)) \
+	X(7, 0x6a, 0x6a, RR(a + b) pc += 1, RR(a + b) GO(1)) \
+	X(8, 0x6a, ADD_, RR(a + b) pc += 1, IM(a + b) GO(1)) \
+	X(9, ADD_, 0x6a, IM(a + b) pc += 1, RR(a + b) GO(1)) \
+	X(10, ADD_, 0xa2, IM(a + b) pc += 1, FL(d, d, double, nanD(a * b)) GO(1)) \
+	X(11, 0xa2, OP_BR, FL(d, d, double, nanD(a * b)) pc += 1, JUMP(pc[1].lo)) \
+	X(12, 0x63, OP_BR_IFNOT, FL(i, d, double, a < b) pc += 1, IFNOT GO(2)) \
+	X(13, 0x65, OP_BR_IFNOT, FL(i, d, double, a <= b) pc += 1, IFNOT GO(2)) \
+	X(14, 0xb7, 0x63, fp[pc->d].d = (double) (int32_t) fp[pc->a].i; pc += 1, FL(i, d, double, a < b) GO(1)) \
+	X(15, 0xb7, 0x65, fp[pc->d].d = (double) (int32_t) fp[pc->a].i; pc += 1, FL(i, d, double, a <= b) GO(1)) \
+	X(16, 0x5d, OP_BR_IFNOT, FL(i, f, float, a < b) pc += 1, IFNOT GO(2)) \
+	X(17, OP_CONST, OP_CONST, CN pc += 2, CN GO(2)) \
+	X(18, OP_MOVE, OP_MOVE, MV pc += 1, MV GO(1)) \
+	X(19, OP_CONST, OP_SELECT, CN pc += 2, SE GO(2)) \
+	X(20, OP_CONST, 0x6a, CN pc += 2, RR(a + b) GO(1)) \
+	X(21, OP_CONST, 0x37, CN pc += 2, ST(l, uint64_t) GO(1)) \
+	X(22, OP_MOVE, OP_CALL, MV pc += 1, f = &w->functions[pc[1].lo]; goto call) \
+	X(23, OP_CONST, OP_CALL, CN pc += 2, f = &w->functions[pc[1].lo]; goto call) \
+	X(24, 0x6c, 0x6a, RR(a * b) pc += 1, RR(a + b) GO(1)) \
+	X(25, 0x6b, 0x6c, RR(a - b) pc += 1, RR(a * b) GO(1)) \
+	X(26, 0x2d, 0x6c, LD(i, uint8_t) pc += 1, RR(a * b) GO(1)) \
+	X(27, 0x94, 0x92, FL(f, f, float, nanF(a * b)) pc += 1, FL(f, f, float, nanF(a + b)) GO(1)) \
+	X(28, 0x2a, 0x94, LD(i, uint32_t) pc += 1, FL(f, f, float, nanF(a * b)) GO(1)) \
+	X(29, 0x28, 0x28, LD(i, uint32_t) pc += 1, LD(i, uint32_t) GO(1)) \
+	X(30, 0x29, 0x37, LD(l, uint64_t) pc += 1, ST(l, uint64_t) GO(1)) \
+	X(31, ADD_, 0x36, IM(a + b) pc += 1, ST(i, uint32_t) GO(1)) \
+	X(32, ADD_, 0x28, IM(a + b) pc += 1, LD(i, uint32_t) GO(1)) \
+	X(33, ADD_, 0x29, IM(a + b) pc += 1, LD(l, uint64_t) GO(1)) \
+	X(34, ADD_, 0x2d, IM(a + b) pc += 1, LD(i, uint8_t) GO(1)) \
+	X(35, SHL_, 0x6a, IM(a << (b & 31)) pc += 1, RR(a + b) GO(1)) \
+	X(36, SHL_, 0x72, IM(a << (b & 31)) pc += 1, RR(a | b) GO(1)) \
+	X(37, 0x72, OP_BR_IF, RR(a | b) pc += 1, IF GO(2)) \
+	X(38, 0x71, OP_BR_IF, RR(a & b) pc += 1, IF GO(2)) \
+	X(39, AND_, OP_BR_IFNOT, IM(a & b) pc += 1, IFNOT GO(2)) \
+	X(40, AND_, OP_BR_IF, IM(a & b) pc += 1, IF GO(2)) \
+	X(41, SHR_, OP_BR_IF, IM(a >> (b & 31)) pc += 1, IF GO(2)) \
+	X(42, SHR_, AND_, IM(a >> (b & 31)) pc += 1, IM(a & b) GO(1)) \
+	X(43, OP_BR_IF, AND_, IF pc += 2, IM(a & b) GO(1)) \
+	X(44, OP_BR_IF, 0x28, IF pc += 2, LD(i, uint32_t) GO(1)) \
+	X(45, 0x2d, SHL_, LD(i, uint8_t) pc += 1, IM(a << (b & 31)) GO(1)) \
+	X(46, 0x37, ADD_, ST(l, uint64_t) pc += 1, IM(a + b) GO(1)) \
+	X(47, OP_CONST, 0x71, CN pc += 2, RR(a & b) GO(1))
+
+void wasmJoin(struct Wasm* w) {
+	static const uint16_t pairs[][2] = {
+#define X(n, first, second, does, then) { first, second },
+		PAIRS(X)
+#undef X
+	};
+	enum { COUNT = sizeof(pairs) / sizeof(*pairs) };
+	_Static_assert(COUNT <= OP_COUNT - OP_JOINED, "room for the pairs");
+	for (uint32_t i = w->importedFunctions; i < w->functionCount; i++) {
+		union Word* const code = w->code + w->functions[i].codeAt;
+		uint32_t const words = w->functions[i].words;
+		for (uint32_t at = 0, next; at < words; at = next) {
+			next = at + wasmWords(code + at);
+			for (int p = 0; p < COUNT && next < words; p++) {
+				if (code[at].op == pairs[p][0] && code[next].op == pairs[p][1]) {
+					code[at].op = (uint16_t) (OP_JOINED + p);
+					break;
+				}
+			}
+		}
+	}
+}
+
 enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, int64_t* fuel) {
 	const struct Function* f = &w->functions[function];
 	uint32_t const params = f->params, results = f->results;
@@ -196,6 +299,9 @@ enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, in
 		N(OP_I32_IMM, 0), N(OP_I32_IMM, 1), N(OP_I32_IMM, 2), N(OP_I32_IMM, 7), N(OP_I32_IMM, 8), N(OP_I32_IMM, 9), N(OP_I32_IMM, 10),
 		N(OP_I32_IMM, 11), N(OP_I32_IMM, 12), N(OP_I32_IMM, 13), N(OP_I32_IMM, 14),
 		N10(OP_I32_CMP_IMM), N10(OP_BR_CMP), N10(OP_BR_CMP_IMM),
+#define X(n, first, second, does, then) [OP_JOINED + n] = &&joined_##n,
+		PAIRS(X)
+#undef X
 	};
 
 	union WasmValue* fp = w->stack;
@@ -505,6 +611,11 @@ enum WasmTrap wasmCall(struct Wasm* w, int function, union WasmValue* values, in
 	UNARY(OP_SATURATE_5, l, f, float, satU64F(a))
 	UNARY(OP_SATURATE_6, l, d, double, (uint64_t) satI64D(a))
 	UNARY(OP_SATURATE_7, l, d, double, satU64D(a))
+
+	// --- Pairs
+#define X(n, first, second, does, then) joined_##n: { does; then; }
+	PAIRS(X)
+#undef X
 
 	// --- Moves, branches and calls
 	UNARY(OP_MOVE, l, l, uint64_t, a)

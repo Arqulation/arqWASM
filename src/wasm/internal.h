@@ -46,8 +46,23 @@ enum Op {
 	OP_I32_CMP_IMM = OP_I32_IMM + 15,       // i32.eq to i32.ge_u with b a number
 	OP_BR_CMP = OP_I32_CMP_IMM + 10,        // branches if a compares so with b
 	OP_BR_CMP_IMM = OP_BR_CMP + 10,         // and with b a number
-	OP_COUNT = OP_BR_CMP_IMM + 10,
+	OP_JOINED = OP_BR_CMP_IMM + 10,         // two instructions in one (run.c), only once the recompiler has read the code
+	OP_COUNT = OP_JOINED + 64,
 };
+
+// How many words an instruction is (none of the joined ones)
+static inline uint32_t wasmWords(const union Word* pc) {
+	switch (pc->op) {
+	case OP_CONST: case OP_BR: case OP_BR_IF: case OP_BR_IFNOT: case OP_CALL: case OP_CALL_INDIRECT: case OP_SELECT:
+	case OP_MEMORY_INIT: case OP_DATA_DROP: case OP_MEMORY_COPY: case OP_MEMORY_FILL:
+	case OP_TABLE_GROW: case OP_TABLE_FILL: case OP_TABLE_COPY: case OP_TABLE_INIT: case OP_ELEM_DROP:
+		return 2;
+	case OP_BR_TABLE:
+		return 3 + (uint32_t) pc[1].lo;
+	default:
+		return (pc->op >= 0x28 + OP_FAR && pc->op <= 0x3e + OP_FAR) || pc->op >= OP_BR_CMP ? 2 : 1;
+	}
+}
 
 struct Type {
 	uint8_t* params, * results;
@@ -176,6 +191,9 @@ uint8_t wasmValueType(struct Wasm* w);
 bool wasmIsReference(uint8_t type);
 // One function's body, from w->p to end (code.c)
 void wasmTranslate(struct Wasm* w, struct Function* f, const uint8_t* end);
+
+// Marks the pairs of instructions the interpreter has in one (run.c): after this the code is only for it
+void wasmJoin(struct Wasm* w);
 
 // Bulk moves, for the instructions and for the segments at the start
 enum WasmTrap wasmMemoryInit(struct Wasm* w, uint32_t segment, uint32_t to, uint32_t from, uint32_t count);
