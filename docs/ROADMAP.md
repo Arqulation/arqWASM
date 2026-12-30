@@ -26,11 +26,13 @@ Where the core stands, what comes next, and what was decided and why.
   100 ms, at load. Before small functions were put where they are called, blocks weighed by how often they
   run, and repeated address checks and compares dropped, the heaviest two took 30.0 and 21.9 ms, and
   compiling took less. Picture and sound are the same as before in all 67.
-- **Without the recompiler** on a Cortex-A55 (RK3566), 300 frames: 59 of the 67 games average under 16.7 ms, and
-  53 have no frame over it. The other eight average 290, 101, 96, 75, 58, 43, 25 and 25 ms; the first six
-  take 28, 9.8, 10.2, 8.2, 5.8 and 5.3 compiled. In those six, 97 to 99% of the time is the game's own code.
-  The interpreter runs code translated at load, with computed gotos; its operations name places in the frame,
-  and small constants and compares with their branches are joined already.
+- **Without the recompiler** on a Cortex-A55 (RK3566), 300 frames: 59 of the 67 games average under 16.7 ms. The
+  other eight averaged 290, 101, 96, 75, 58, 43, 25 and 25 ms (compiled, the first six take 28 to 5), and 97 to
+  99% of the time in those six is the game's own code. The interpreter's operations name places in the frame,
+  and small constants and compares with their branches are joined. Since then 48 of the pairs that run most in
+  those games are one operation each: on the RK3566 the heaviest went from 279 to 216 ms, the next from 110 to
+  95, and six others take 9 to 23% less. Over all 67 games it's 21% less on a Cortex-A76, 12% less there in
+  32 bits, and 11% less on x86-64, with the same pictures, sound and fuel on all three.
 - **Rewind, run-ahead and netplay** (`tests/rolltest.c`): through the libretro core, all 67 games on made-up
   input, 600 frames each (150 for the six heaviest). Going back and on again, frames run ahead in one core
   and in two, and two cores that guess each other's input wrong and go back: every frame that counts has
