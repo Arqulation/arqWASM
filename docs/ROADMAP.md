@@ -29,7 +29,8 @@ Where the core stands, what comes next, and what was decided and why.
 - **Without the recompiler** on a Cortex-A55 (RK3566), 300 frames: 59 of the 67 games average under 16.7 ms, and
   53 have no frame over it. The other eight average 290, 101, 96, 75, 58, 43, 25 and 25 ms; the first six
   take 28, 9.8, 10.2, 8.2, 5.8 and 5.3 compiled. In those six, 97 to 99% of the time is the game's own code.
-  The interpreter runs code translated at load, with computed gotos, and joins no operations.
+  The interpreter runs code translated at load, with computed gotos; its operations name places in the frame,
+  and small constants and compares with their branches are joined already.
 - **Rewind, run-ahead and netplay** (`tests/rolltest.c`): through the libretro core, all 67 games on made-up
   input, 600 frames each (150 for the six heaviest). Going back and on again, frames run ahead in one core
   and in two, and two cores that guess each other's input wrong and go back: every frame that counts has
