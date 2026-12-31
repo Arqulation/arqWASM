@@ -454,6 +454,7 @@ static struct Address address(struct JitCode* c, const struct Operand* p, uint32
 		} else {
 			number(c, S2, reach);
 			three(c, 0x8b204000, S2, S2, a);        // S2 + a, a's 32 bits
+			c->s1Web = NO_WEB;
 			a64_ldr_w(&c->e, S1, WASM, FIELD(pages));
 			a64_lsl_x_imm(&c->e, S1, S1, 16);
 			a64_cmp_x(&c->e, S2, S1);
