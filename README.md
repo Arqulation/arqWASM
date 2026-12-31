@@ -1,7 +1,7 @@
 # arqWASM
 
 An emulator of WASM-4, a fantasy console whose games are small WebAssembly programs, for ARM and x86
-handhelds: a libretro core and a standalone app. **It is in development.** What is planned, and where it stands, is in [docs/ROADMAP.md](docs/ROADMAP.md).
+handhelds: a libretro core and a standalone app. What has been checked, and what hasn't, is in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Building
 
