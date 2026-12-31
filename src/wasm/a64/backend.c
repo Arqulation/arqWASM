@@ -217,6 +217,9 @@ static int take(struct JitCode* c, const struct Operand* p, int scratch) {
 	return scratch;
 }
 
+// A constant without a register, which an instruction may hold itself
+static bool isNumber(const struct Web* web) { return web->constant && web->reg < 0; }
+
 static int takeOrZero(struct JitCode* c, const struct Operand* p, int scratch) {
 	const struct Web* const web = webOf(c, p);
 	return web->constant && web->reg < 0 && !web->number ? XZR : take(c, p, scratch);
@@ -635,6 +638,29 @@ static void integer(struct JitCode* c, int which, uint32_t wide, const struct Op
 			two(c, FMOV_WS, d, V0);
 		}
 		give(c, p + 1, d);
+		return;
+	}
+	const struct Web* const by = webOf(c, p + 1);
+	if (isNumber(by) && which >= 13) {
+		// Shifts by a number: UBFM, SBFM and EXTR
+		uint32_t const bits = wide ? 64 : 32, n = (uint32_t) by->number & (bits - 1), left = (bits - n) & (bits - 1);
+		uint32_t const sf = wide ? 0x80400000 : 0, end = (bits - 1) << 10;
+		int const d = place(c, p + 2, S0);
+		uint32_t const from = (uint32_t) a << 5 | (uint32_t) d;
+		if (which == 13) {
+			a64(&c->e, 0x53000000 | sf | left << 16 | (bits - 1 - n) << 10 | from);
+		} else if (which < 16) {
+			a64(&c->e, (which == 14 ? 0x13000000 : 0x53000000) | sf | n << 16 | end | from);
+		} else {
+			a64(&c->e, 0x13800000 | sf | (uint32_t) a << 16 | (which == 16 ? left : n) << 10 | from);
+		}
+		give(c, p + 2, d);
+		return;
+	}
+	if (isNumber(by) && (which == 3 || which == 4) && wide && by->number < 4096) {
+		int const d = place(c, p + 2, S0);
+		a64(&c->e, (which == 3 ? 0x91000000 : 0xd1000000) | (uint32_t) by->number << 10 | (uint32_t) a << 5 | (uint32_t) d);
+		give(c, p + 2, d);
 		return;
 	}
 	int b = take(c, p + 1, S2);
@@ -1116,13 +1142,13 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 	} else if (op >= OP_SATURATE && op < OP_SATURATE + 8) {
 		saturate(c, op - OP_SATURATE, p);
 	} else if (op >= OP_BR_CMP) {
-		bool const isNumber = op >= OP_BR_CMP_IMM;
-		int const which = op - (isNumber ? OP_BR_CMP_IMM : OP_BR_CMP), a = take(c, p, S0);
-		if (isNumber && !pc->b && which < 2) {
+		bool const byNumber = op >= OP_BR_CMP_IMM;
+		int const which = op - (byNumber ? OP_BR_CMP_IMM : OP_BR_CMP), a = take(c, p, S0);
+		if (byNumber && !pc->b && which < 2) {
 			branchOnZero(c, which == 0, a, in->at, pc[1].lo);
 			return;
 		}
-		if (isNumber) {
+		if (byNumber) {
 			compareWith(c, a, (uint32_t) (int16_t) pc->b);
 		} else {
 			a64_cmp_w(&c->e, a, take(c, p + 1, S1));
