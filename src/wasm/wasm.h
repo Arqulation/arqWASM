@@ -8,7 +8,7 @@
 // A WebAssembly engine, written from the W3C's specification: version 2.0 without the vector
 // instructions. A module is checked whole when it is loaded, and each function translated into code for
 // the interpreter (run.c) as it is checked (code.c), from which the recompiler makes the processor's own
-// (jit.c and a64/). It knows nothing of the console it runs in.
+// (jit.c, with a64/, x64/ and a32/). It knows nothing of the console it runs in.
 //
 // Between two calls all there is of a running module is its memory, globals, tables and which segments it
 // has dropped: a state is those, and the same on every computer.

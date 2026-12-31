@@ -14,25 +14,24 @@ Where the core stands, what comes next, and what was decided and why.
   compared, on two sets of made-up input: a minute each, and 5 to 20 seconds for the slowest.
 - **ARM**: the 67 games give the same on AArch64 and ARMv7, with a state saved and loaded at every frame or not.
   Without states, checked again on 2026-12-27 with the present engine (900 frames each).
-- **Recompiler** (`src/wasm/jit.c`, `a64/backend.c`): AArch64. The specification's tests end as they do
-  interpreted; 48,700 damaged modules gave the same results, traps, fuel, memory and states both ways; so
-  do the 67 games, for 30 seconds each (5 for the heaviest).
-- **Speed** on a Cortex-A76 (Pi 5), milliseconds a frame, interpreted and compiled: the heaviest game 61 and
-  6.1, then 24 and 2.0, 22 and 2.7, 17 and 1.7, 13 and 1.5. Compiling takes 1 to 8 ms, at load. The heaviest
-  has a frame of 62 ms. The native runtime's interpreter is as slow as this one.
-- **Speed** on a Cortex-A55 (RK3566), compiled, 900 frames: 66 of the 67 games average under 14 ms, and 65
-  under 8. The heaviest averages 22.7 ms, with a frame of 206 ms: too slow for 60 frames a second. The next
-  averages 13.5 ms (slowest frame 20), and one that averages 7.4 has a frame of 25. Compiling takes up to
-  100 ms, at load. Before small functions were put where they are called, blocks weighed by how often they
-  run, and repeated address checks and compares dropped, the heaviest two took 30.0 and 21.9 ms, and
-  compiling took less. Picture and sound are the same as before in all 67.
-- **Without the recompiler** on a Cortex-A55 (RK3566), 300 frames: 59 of the 67 games average under 16.7 ms. The
-  other eight averaged 290, 101, 96, 75, 58, 43, 25 and 25 ms (compiled, the first six take 28 to 5), and 97 to
-  99% of the time in those six is the game's own code. The interpreter's operations name places in the frame,
-  and small constants and compares with their branches are joined. Since then 48 of the pairs that run most in
-  those games are one operation each: on the RK3566 the heaviest went from 279 to 216 ms, the next from 110 to
-  95, and six others take 9 to 23% less. Over all 67 games it's 21% less on a Cortex-A76, 12% less there in
-  32 bits, and 11% less on x86-64, with the same pictures, sound and fuel on all three.
+- **Recompiler** (`src/wasm/jit.c`, `inline.c`, `better.c`, and a `backend.c` in each of `a64`, `x64` and `a32`):
+  AArch64, x86-64 with SSE4.1, and 32-bit ARM with NEON. On all three the specification's tests end as they do
+  interpreted, and damaged modules gave the same results, traps, fuel, memory and states both ways (600,000 on
+  AArch64, a million on x86-64). The 67 games have the same memory, globals, fuel and sound after every frame,
+  compiled and interpreted.
+- **Speed** on a Cortex-A55 (RK3566), 900 frames: 66 of the 67 games average under 14 ms compiled; interpreted, 57
+  average under 16.7. What still takes longer than 16.7 ms there:
+  - One game averages 26 ms: 5 for most frames and about 235 for every tenth, where it does all its work. The
+    same code made by wasm2c and GCC -O3 takes 41 on average and 413 at most. Chrome's engine takes 18 to 27 ms for
+    that frame on a Ryzen 7 8745H.
+  - One averages 8 ms, but its first 30 frames take 26 to 28: sines by long division. By GCC -O3 they take 22.
+  - One averages 13 to 14 ms, and some of its frames go over by a few ms; how many differs from run to run.
+  - Three have a few such frames, or one as play starts (61 ms in the longest).
+- **Speed elsewhere**, 900 frames: on a Core i7-10510U the 67 games' averages add up to 26 ms compiled and 156
+  interpreted, and in 32 bits on a Retroid Pocket Classic to 37 and 209. Only the first game above has frames
+  over 16.7 ms compiled on both, and one other has a single one in 32 bits.
+- **Compiling** happens at load, before the first frame: on the RK3566 half the games take under 31 ms and the
+  largest 162. No one part of it stands out.
 - **Rewind, run-ahead and netplay** (`tests/rolltest.c`): through the libretro core, all 67 games on made-up
   input, 600 frames each (150 for the six heaviest). Going back and on again, frames run ahead in one core
   and in two, and two cores that guess each other's input wrong and go back: every frame that counts has
