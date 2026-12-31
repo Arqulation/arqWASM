@@ -172,6 +172,7 @@ struct Wasm {
 	struct JitCode* jit;
 	bool interpret;             // it isn't to be used
 	uint8_t* saves, * savesEnd;
+	void* hostStack, * codeStack;               // x86-64: the processor's stack pointer, while the other one is used
 	union WasmValue* stackEnd;
 	union WasmValue nearGlobals[WASM_NEAR];     // the globals, when they are no more
 
