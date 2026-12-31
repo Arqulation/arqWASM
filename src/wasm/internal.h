@@ -172,7 +172,8 @@ struct Wasm {
 	struct JitCode* jit;
 	bool interpret;             // it isn't to be used
 	uint8_t* saves, * savesEnd;
-	void* hostStack, * codeStack;               // x86-64: the processor's stack pointer, while the other one is used
+	enum WasmTrap rareTrap;                     // of what the 32-bit ARM code has done in C
+	void* hostStack, * codeStack;               // x86-64 and 32-bit ARM: the processor's stack pointer, while the other one is used
 	union WasmValue* stackEnd;
 	union WasmValue nearGlobals[WASM_NEAR];     // the globals, when they are no more
 

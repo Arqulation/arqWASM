@@ -571,6 +571,58 @@ static bool findWebs(struct Work* k) {
 
 static bool isMemory(int op) { return op <= 0x3e || op == OP_STORE_PAIR || (op >= 0x28 + OP_FAR && op <= 0x3e + OP_FAR); }
 
+// Which webs have 64 bits. One whose kind nothing tells is as what it is moved to or from is; and if that
+// doesn't tell either and it comes from elsewhere, it may have them
+static void findWide(struct Jit* j) {
+	enum { UNKNOWN, NARROW, WIDE };
+	uint8_t* const kinds = calloc(j->webCount + 1, 1);
+	for (uint32_t i = 0; i < j->webCount; i++) {
+		j->webs[i].wide = true;         // (for want of memory too)
+	}
+	for (int pass = 0; kinds && pass < 2; pass++) {
+		for (uint32_t i = 0; i < j->instCount; i++) {
+			const struct Inst* const in = &j->insts[i];
+			for (uint32_t o = 0; j->blocks[in->block].reached && o < in->operandCount; o++) {
+				const struct Operand* const p = &j->operands[in->operands + o];
+				uint8_t* const kind = &kinds[p->web];
+				if (pass == 0) {
+					*kind = p->kind == KIND_L || p->kind == KIND_D ? WIDE : *kind == UNKNOWN && (p->kind == KIND_I || p->kind == KIND_F) ? NARROW : *kind;
+					j->webs[p->web].whole |= !p->made && p->kind != KIND_I && p->kind != KIND_F;
+				} else if (pass == 1 && p->made && *kind == UNKNOWN && in->pc->op != OP_MOVE && in->pc->op != OP_SELECT && (in->pc->op != OP_CONST || in->pc[1].whole >> 32)) {
+					*kind = WIDE;
+				}
+			}
+		}
+		for (uint32_t i = 0; pass == 1 && i < j->frame; i++) {
+			if (j->entry[i] != NO_WEB && kinds[j->entry[i]] == UNKNOWN) {
+				kinds[j->entry[i]] = WIDE;
+			}
+		}
+	}
+	for (bool more = kinds != NULL; more;) {
+		more = false;
+		for (uint32_t i = 0; i < j->instCount; i++) {
+			const struct Inst* const in = &j->insts[i];
+			if (!j->blocks[in->block].reached || (in->pc->op != OP_MOVE && in->pc->op != OP_SELECT)) {
+				continue;
+			}
+			const struct Operand* const p = &j->operands[in->operands];
+			uint8_t* const d = &kinds[p[in->operandCount - 1].web];
+			for (uint32_t o = 0; o < (in->pc->op == OP_MOVE ? 1u : 2u); o++) {
+				uint8_t* const a = &kinds[p[o].web];
+				if ((*a == WIDE && *d == UNKNOWN) || (*d == WIDE && *a == UNKNOWN)) {
+					*a = *d = WIDE;
+					more = true;
+				}
+			}
+		}
+	}
+	for (uint32_t i = 0; kinds && i < j->webCount; i++) {
+		j->webs[i].wide = kinds[i] == WIDE;
+	}
+	free(kinds);
+}
+
 // What each web would gain by a register, and of which kind
 static void weigh(struct Work* k) {
 	struct Jit* const j = &k->j;
@@ -632,6 +684,12 @@ static void weigh(struct Work* k) {
 		}
 	}
 	free(floats);
+	if (jitNarrow) {
+		findWide(j);
+		for (uint32_t i = 0; i < j->webCount; i++) {
+			j->webs[i].floating |= j->webs[i].wide;
+		}
+	}
 }
 
 // Gives webs that are often addresses with a number to add a second one, which is where they point to in the
@@ -795,7 +853,7 @@ static void giveRegisters(struct Work* k) {
 	for (uint32_t i = 0; i < count; i++) {
 		struct Web* const web = &j->webs[order[i].web];
 		uint64_t* const mine = steps + (web->floating ? each * JIT_REGISTERS : 0);
-		int const registers = web->floating ? jitFloating.count : jitGeneral.count;
+		int const registers = web->floating ? jitFloating.count : jitGeneral.count - (j->frame > jitNear);
 		// Alive over calls, it had better have a register that stays; or else, if that is still a gain, one
 		// that is put away for each
 		int const kept = web->floating ? jitFloating.kept : jitGeneral.kept;

@@ -30,6 +30,8 @@ enum { MOST_CODE = 1 << 20 };   // that a conditional branch reaches
 static const uint8_t general[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24 };
 static const uint8_t floating[] = { 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 8, 9, 10, 11, 12, 13, 14, 15 };
 const bool jitPointers = true;
+const bool jitNarrow = false;
+const uint32_t jitNear = 0xffffffff;
 const struct JitRegisters jitGeneral = { sizeof(general), 15 }, jitFloating = { sizeof(floating), 21 };
 
 #define FIELD(name) ((uint32_t) offsetof(struct Wasm, name))

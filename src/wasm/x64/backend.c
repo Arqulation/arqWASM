@@ -32,6 +32,8 @@ static const uint8_t general[] = { RSI, RDI, R8, R9, RBX, R12, R10, R11 };
 static const uint8_t floating[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
 enum { KEPT = 4, KEPT_FLOATING = 10 };
 const bool jitPointers = false;
+const bool jitNarrow = false;
+const uint32_t jitNear = 0xffffffff;
 const struct JitRegisters jitGeneral = { sizeof(general), KEPT }, jitFloating = { sizeof(floating), KEPT_FLOATING };
 
 // Conditions beside the processor's: equal and not, of floats, which take two of its flags

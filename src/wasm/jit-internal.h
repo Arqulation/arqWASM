@@ -24,6 +24,8 @@ struct Operand {
 struct Web {
 	int8_t reg;                 // which of the backend's registers, or -1: it lives in the frame
 	bool floating;              // of which kind
+	bool wide;                  // of 64 bits, or it can't be told (where jitNarrow is set)
+	bool whole;                 // something takes 64 bits from it
 	bool constant;              // always number; without a register it is made anew where it is needed
 	uint32_t uses, makers;
 	uint64_t number;
@@ -103,6 +105,8 @@ struct Jit {
 // function that uses them saves them. What is in the others over a call is put away and taken back.
 struct JitRegisters { int count, kept; };
 extern const bool jitPointers;     // whether addresses with a number to add are better kept as pointers
+extern const bool jitNarrow;       // the general registers have 32 bits, so what has 64 goes in the floating ones
+extern const uint32_t jitNear;     // a function with more places than this has one general register less
 extern const struct JitRegisters jitGeneral, jitFloating;
 enum { JIT_REGISTERS = 32 };
 
