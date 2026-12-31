@@ -13,6 +13,9 @@
 // way to a block goes through is still so in it, but for what was written since; and at the start of a loop,
 // but for what the loop writes too.
 //
+// What only the rest of its block takes gets a place of its own, past the frame's, so that it is still there when
+// the next thing is put where it was.
+//
 // The memory gets everything it would have got, in the same order, and what would trap still does: a load is
 // only left out when the same bytes were read or written before.
 
@@ -48,7 +51,11 @@ struct Better {
 	struct Value* values;
 	uint32_t count, room;
 	uint32_t* table, tableMask;
-	uint32_t places;            // the frame's, then one for each global
+	uint32_t frame;             // the function's own places; then come the new ones,
+	uint32_t next, most;        // which each block has afresh: the next and the end
+	uint32_t globals, places;   // then one for each global, and the end
+	uint32_t* real;             // where what should be in each really is
+	const bool* passing;        // by operand: only the rest of its block takes it, by an instruction that can take it from elsewhere
 	uint32_t* in, * time;       // what is in each, or 0 for not known; and since which instruction
 	struct Write* writes;
 	uint32_t writeCount, writeRoom;
@@ -123,32 +130,35 @@ static void wrote(struct Better* s, uint32_t from, uint32_t to) {
 	s->writes[s->writeCount++] = (struct Write) { from, to, s->now };
 }
 
+// A place that a value really is in
+static uint32_t holder(const struct Better* s, uint32_t value) {
+	uint32_t const h = s->values[value].holder;
+	return h != NO_PLACE && s->in[h] == value && s->real[h] == h ? h : NO_PLACE;
+}
+
 static uint32_t inPlace(struct Better* s, uint32_t place) {
 	if (!s->in[place]) {
 		s->in[place] = opaque(s);
 	}
 	uint32_t const v = s->in[place];
-	uint32_t const h = s->values[v].holder;
-	if (place < s->j->frame && (h == NO_PLACE || s->in[h] != v)) {
-		s->values[v].holder = place;
+	if (place < s->globals && holder(s, v) == NO_PLACE) {
+		uint32_t const real = s->real[place];
+		s->values[v].holder = s->in[real] == v ? real : NO_PLACE;
 	}
 	return v;
 }
 
 static void putIn(struct Better* s, uint32_t place, uint32_t value) {
 	s->in[place] = value;
+	s->real[place] = place;
 	s->time[place] = s->now;
 	wrote(s, place, place + 1);
-}
-
-static uint32_t holder(const struct Better* s, uint32_t value) {
-	uint32_t const h = s->values[value].holder;
-	return h != NO_PLACE && s->in[h] == value ? h : NO_PLACE;
 }
 
 static void forget(struct Better* s, uint32_t from, uint32_t to) {
 	for (uint32_t i = from; i < to; i++) {
 		s->in[i] = 0;
+		s->real[i] = i;
 		s->time[i] = s->now;
 	}
 	s->effort += to - from;
@@ -161,11 +171,11 @@ static bool range(const struct Better* s, const struct Inst* in, uint32_t* from,
 	const struct Jit* const j = s->j;
 	if (pc->op == OP_CALL || pc->op == OP_CALL_INDIRECT) {
 		*from = pc->d;
-		*to = pc->op == OP_CALL && j->w->functions[pc[1].lo].host ? j->frame : s->places;
+		*to = pc->op == OP_CALL && j->w->functions[pc[1].lo].host ? s->globals : s->places;
 		return true;
 	}
 	if (pc->op == OP_GLOBAL_SET32 || pc->op == OP_GLOBAL_SET64) {
-		*from = j->frame + pc->d;
+		*from = s->globals + pc->d;
 		*to = *from + 1;
 		return true;
 	}
@@ -195,6 +205,10 @@ static void startBlock(struct Better* s, uint32_t b) {
 	const struct JitBlock* const block = &j->blocks[b];
 	s->block = b;
 	s->now = block->first;
+	for (uint32_t i = s->frame; i < s->next; i++) {
+		s->in[i] = 0;
+	}
+	s->next = s->frame;
 	if (!b && !block->loopEnd) {
 		return;
 	}
@@ -255,22 +269,42 @@ static void rename2(struct Better* s, struct Inst* in, bool a, bool b) {
 	}
 }
 
+// Where a result goes: to the place it is given, or to a new one if that will do
+static uint32_t resultPlace(struct Better* s, const struct Inst* in, uint32_t d) {
+	return s->passing[in->operands + in->operandCount - 1] && s->next < s->most ? s->next++ : d;
+}
+
+// The value is in a place now, that stands for d if it is another
+static void made(struct Better* s, uint32_t d, uint32_t place, uint32_t value) {
+	putIn(s, place, value);
+	if (place != d) {
+		putIn(s, d, value);
+		s->real[d] = place;
+	}
+}
+
+static void goesTo(struct Inst* in, uint32_t place) {
+	if (in->pc->d != place) {
+		change(in)->d = (uint16_t) place;
+	}
+}
+
 // The result is this value, which something may have. If so it is moved from there
 static bool taken(struct Better* s, struct Inst* in, uint32_t d, uint32_t value) {
 	const struct Value* const v = &s->values[value];
 	uint32_t const h = holder(s, value);
-	if (v->constant) {
-		uint64_t const number = v->number;
-		in->own[0] = (union Word) { .op = OP_CONST, .d = (uint16_t) d };
-		in->own[1].whole = number;
-		in->pc = in->own;
-	} else if (h == NO_PLACE) {
+	if (!v->constant && h == NO_PLACE) {
 		return false;
-	} else {
-		in->own[0] = (union Word) { .op = h == d ? OP_NOTHING : OP_MOVE, .d = (uint16_t) d, .a = (uint16_t) h };
-		in->pc = in->own;
 	}
-	putIn(s, d, value);
+	uint32_t const place = h == d ? d : resultPlace(s, in, d);
+	if (v->constant) {
+		in->own[0] = (union Word) { .op = OP_CONST, .d = (uint16_t) place };
+		in->own[1].whole = v->number;
+	} else {
+		in->own[0] = (union Word) { .op = h == d ? OP_NOTHING : OP_MOVE, .d = (uint16_t) place, .a = (uint16_t) h };
+	}
+	in->pc = in->own;
+	made(s, d, place, value);
 	return true;
 }
 
@@ -383,9 +417,12 @@ static void loads(struct Better* s, struct Inst* in) {
 		s->values[value].low = low;
 		s->values[value].high = high;
 	}
-	putIn(s, d, value);
+	in->safe = low && high && at.safe;
+	uint32_t const place = resultPlace(s, in, d);
+	goesTo(in, place);
+	made(s, d, place, value);
 	if (holder(s, value) == NO_PLACE) {
-		s->values[value].holder = d;
+		s->values[value].holder = place;
 	}
 	remember(s, &at, size, value, how);
 }
@@ -411,6 +448,14 @@ static void stores(struct Better* s, struct Inst* in) {
 	if (op <= 0x39) {
 		remember(s, &at, size, value, 0);
 	}
+	uint32_t const low = s->values[value].low, high = s->values[value].high;
+	if (size == 8 && low && high && holder(s, low) != NO_PLACE && holder(s, high) != NO_PLACE) {
+		// The two halves are here still: the whole of them needn't be
+		uint32_t const base = in->pc->a;
+		in->own[0] = (union Word) { .op = OP_STORE_PAIR, .a = (uint16_t) base, .b = (uint16_t) holder(s, low), .d = (uint16_t) holder(s, high) };
+		in->own[1] = (union Word) { .lo = (int32_t) at.offset };
+		in->pc = in->own;
+	}
 }
 
 // --- The rest
@@ -434,11 +479,38 @@ static bool isCheap(int op) {
 	return op < 0x67 || (op >= 0x71 && op <= 0x78) || op == 0x6a || op == 0x6b || (op >= OP_I32_IMM && op < OP_BR_CMP) || op == 0xa7 || op == 0xac || op == 0xad;
 }
 
+// One with a constant in it can have it as its number; and whether something is below a number and not
+// negative is one compare, without signs
+static bool simpler(struct Better* s, struct Inst* in, uint32_t a, uint32_t b) {
+	const struct Value* const x = &s->values[a], * const y = &s->values[b];
+	int const op = in->pc->op;
+	int const number = (int) (int32_t) (uint32_t) y->number;
+	if (y->constant && number >= -0x8000 && number < 0x8000 && ((op >= 0x46 && op <= 0x4f) || (op >= 0x6a && op <= 0x6c) || (op >= 0x71 && op <= 0x78))) {
+		union Word* const pc = change(in);
+		pc->op = (uint16_t) (op <= 0x4f ? op - 0x46 + OP_I32_CMP_IMM : op - 0x6a + OP_I32_IMM);
+		pc->b = (uint16_t) number;
+		return true;
+	}
+	enum { BELOW = OP_I32_CMP_IMM + 2, BELOW_UNSIGNED, NOT_BELOW = OP_I32_CMP_IMM + 8 };
+	if (op == 0x71 && x->a == y->a && ((x->op == BELOW && y->op == NOT_BELOW) || (x->op == NOT_BELOW && y->op == BELOW))) {
+		uint32_t const most = (uint32_t) (x->op == BELOW ? x->number : y->number), least = (uint32_t) (x->op == BELOW ? y->number : x->number);
+		uint32_t const h = holder(s, x->a);
+		if (!least && most < 0x8000 && h != NO_PLACE) {
+			union Word* const pc = change(in);
+			pc->op = BELOW_UNSIGNED;
+			pc->a = (uint16_t) h;
+			pc->b = (uint16_t) most;
+			return true;
+		}
+	}
+	return false;
+}
+
 static void numeric(struct Better* s, struct Inst* in) {
 	int const op = in->pc->op;
 	bool const isNumber = op >= OP_I32_IMM, two = takesTwo(op);
-	rename2(s, in, true, two);
 	uint32_t const d = in->pc->d, a = inPlace(s, in->pc->a), b = two ? inPlace(s, in->pc->b) : 0;
+	rename2(s, in, true, two);
 	uint64_t number = isNumber ? (uint32_t) (int16_t) in->pc->b : 0;
 	int key = op;
 	if (op == OP_I32_IMM + 1) {
@@ -448,6 +520,14 @@ static void numeric(struct Better* s, struct Inst* in) {
 	if (key == OP_I32_IMM && s->values[a].constant) {
 		taken(s, in, d, constant(s, (uint32_t) (s->values[a].number + number)));
 		return;
+	}
+	if (two && simpler(s, in, a, b)) {
+		numeric(s, in);
+		return;
+	}
+	if (key == OP_I32_IMM && s->values[a].root && s->values[a].plus + (uint32_t) number == 0 &&
+		taken(s, in, d, s->values[a].root)) {
+		return;             // (back to what it was before something was taken off)
 	}
 	bool isNew, swap = eitherWay(op) && a > b;
 	uint32_t const value = valueOf(s, key, swap ? b : a, swap ? a : b, number, &isNew);
@@ -467,8 +547,10 @@ static void numeric(struct Better* s, struct Inst* in) {
 	if (h != NO_PLACE && (!isCheap(op) || s->time[h] >= s->j->blocks[s->block].first) && taken(s, in, d, value)) {
 		return;
 	}
-	putIn(s, d, value);
-	s->values[value].holder = d;
+	uint32_t const place = resultPlace(s, in, d);
+	goesTo(in, place);
+	made(s, d, place, value);
+	s->values[value].holder = place;
 }
 
 static void one(struct Better* s, struct Inst* in) {
@@ -483,31 +565,49 @@ static void one(struct Better* s, struct Inst* in) {
 		numeric(s, in);
 	} else if (op == OP_MOVE) {
 		uint32_t const value = inPlace(s, pc->a), d = pc->d;
+		if (s->values[value].constant && taken(s, in, d, value)) {
+			return;
+		}
 		rename2(s, in, true, false);
 		if (in->pc->a == d) {
 			change(in)->op = OP_NOTHING;
 		}
 		uint32_t const h = holder(s, value);
+		if (h != NO_PLACE && h != d && taken(s, in, d, value)) {
+			s->values[value].holder = h < s->real[d] ? h : s->real[d];
+			return;
+		}
 		putIn(s, d, value);
 		// (The lower place is the one that lasts: a local, or the caller's)
 		s->values[value].holder = h < d ? h : d;
 	} else if (op == OP_CONST) {
 		uint32_t const value = constant(s, pc[1].whole), d = pc->d;
-		putIn(s, d, value);
-		s->values[value].holder = d;
+		taken(s, in, d, value);
+		s->values[value].holder = s->real[d];
 	} else if (op == OP_GLOBAL_GET) {
-		uint32_t const value = inPlace(s, s->j->frame + pc->a), d = pc->d;
+		uint32_t const value = inPlace(s, s->globals + pc->a), d = pc->d;
 		if (!taken(s, in, d, value)) {
-			putIn(s, d, value);
-			s->values[value].holder = d;
+			uint32_t const place = resultPlace(s, in, d);
+			goesTo(in, place);
+			made(s, d, place, value);
+			s->values[value].holder = place;
 		}
 	} else if (op == OP_GLOBAL_SET32 || op == OP_GLOBAL_SET64) {
-		uint32_t const value = inPlace(s, pc->a), to_ = s->j->frame + pc->d;
+		uint32_t const value = inPlace(s, pc->a), to_ = s->globals + pc->d;
 		rename2(s, in, true, false);
 		putIn(s, to_, value);
 	} else {
+		if (op >= OP_BR_CMP && op < OP_BR_CMP_IMM) {
+			const struct Value* const y = &s->values[inPlace(s, pc->b)];
+			int const number = (int) (int32_t) (uint32_t) y->number;
+			if (y->constant && number >= -0x8000 && number < 0x8000) {
+				union Word* const now = change(in);
+				now->op = (uint16_t) (op - OP_BR_CMP + OP_BR_CMP_IMM);
+				now->b = (uint16_t) number;
+			}
+		}
 		if (op == OP_BR_IF || op == OP_BR_IFNOT || op == OP_RETURN_1 || op == OP_REF_NULL || op >= OP_BR_CMP) {
-			rename2(s, in, true, op >= OP_BR_CMP && op < OP_BR_CMP_IMM);
+			rename2(s, in, true, in->pc->op >= OP_BR_CMP && in->pc->op < OP_BR_CMP_IMM);
 		} else if (op == OP_SELECT) {
 			rename2(s, in, true, true);
 			uint32_t const by = renamed(s, (uint32_t) in->pc[1].lo);
@@ -526,9 +626,63 @@ static void one(struct Better* s, struct Inst* in) {
 	}
 }
 
-bool jitBetter(struct Jit* j) {
-	struct Better s = { .j = j, .count = 1, .room = j->instCount + 64, .memoryTime = NO_PLACE };
-	s.places = j->frame + j->w->globalCount;
+// Whether an instruction can take this one of its values from another place than the one it has
+static bool takesAnywhere(const struct Inst* in, const struct Operand* p) {
+	int const op = in->pc->op;
+	return p->kind != KIND_HOME && op != OP_BR_TABLE && op != OP_CALL_INDIRECT;
+}
+
+// Which results only the rest of their block takes. Out has the places something after each block takes
+static bool* findPassing(const struct Jit* j, const uint64_t* out, uint32_t setWords, uint32_t* most) {
+	enum { UNUSED, PASSING, STAYS };
+	bool* const passing = calloc(j->operandCount + 1, 1);
+	uint8_t* const use = calloc(j->frame + 1, 1);
+	*most = 0;
+	for (uint32_t b = 0; passing && use && b < j->blockCount; b++) {
+		if (!j->blocks[b].reached) {
+			continue;
+		}
+		for (uint32_t i = 0; i < j->frame; i++) {
+			use[i] = out[(size_t) b * setWords + (i >> 6)] >> (i & 63) & 1 ? STAYS : UNUSED;
+		}
+		uint32_t count = 0;
+		for (uint32_t i = j->blocks[b].end; i-- > j->blocks[b].first;) {
+			const struct Inst* const in = &j->insts[i];
+			const struct Operand* const p = &j->operands[in->operands];
+			bool const call = in->pc->op == OP_CALL || in->pc->op == OP_CALL_INDIRECT || inBulk(in->pc->op);
+			for (uint32_t o = 0; o < in->operandCount; o++) {
+				if (p[o].made) {
+					passing[in->operands + o] = !call && use[p[o].place] == PASSING;
+					count += passing[in->operands + o];
+					use[p[o].place] = UNUSED;
+				}
+			}
+			// (The places past the frame are where a called function has its own)
+			for (uint32_t k = 0; call && k < j->frame; k++) {
+				use[k] = use[k] == PASSING ? STAYS : use[k];
+			}
+			for (uint32_t o = 0; o < in->operandCount; o++) {
+				if (!p[o].made) {
+					use[p[o].place] = use[p[o].place] == STAYS || !takesAnywhere(in, &p[o]) ? STAYS : PASSING;
+				}
+			}
+		}
+		*most = count > *most ? count : *most;
+	}
+	free(use);
+	if (!passing || !use) {
+		free(passing);
+		return NULL;
+	}
+	return passing;
+}
+
+bool jitBetter(struct Jit* j, const uint64_t* out, uint32_t setWords) {
+	uint32_t most;
+	bool* const passing = findPassing(j, out, setWords, &most);
+	struct Better s = { .j = j, .count = 1, .room = j->instCount + 64, .memoryTime = NO_PLACE, .passing = passing, .frame = j->frame, .next = j->frame };
+	s.most = s.globals = j->frame + (most < JIT_PLACES - j->frame ? most : JIT_PLACES - j->frame);
+	s.places = s.globals + j->w->globalCount;
 	uint32_t size = 64;
 	while (size < j->instCount * 2) {
 		size *= 2;
@@ -538,7 +692,11 @@ bool jitBetter(struct Jit* j) {
 	s.table = calloc(size, sizeof(*s.table));
 	s.in = calloc(s.places + 1, sizeof(*s.in));
 	s.time = calloc(s.places + 1, sizeof(*s.time));
-	s.failed = !s.values || !s.table || !s.in || !s.time;
+	s.real = calloc(s.places + 1, sizeof(*s.real));
+	s.failed = !passing || !s.values || !s.table || !s.in || !s.time || !s.real;
+	for (uint32_t i = 0; !s.failed && i < s.places; i++) {
+		s.real[i] = i;
+	}
 	for (uint32_t b = 0; b < j->blockCount && !s.failed; b++) {
 		if (!j->blocks[b].reached) {
 			continue;
@@ -554,5 +712,8 @@ bool jitBetter(struct Jit* j) {
 	free(s.in);
 	free(s.time);
 	free(s.writes);
+	free(s.real);
+	free(passing);
+	j->frame = s.globals;
 	return !s.failed;
 }

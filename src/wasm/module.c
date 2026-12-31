@@ -689,7 +689,7 @@ static bool load(struct Wasm* w, const uint8_t* data, size_t size) {
 	w->globalValues = w->globalCount <= WASM_NEAR ? w->nearGlobals : wasmRoom(w, w->globalCount, sizeof(*w->globalValues));
 	w->dataDropped = wasmRoom(w, w->dataCount, sizeof(bool));
 	w->elementsDropped = wasmRoom(w, w->elementCount, sizeof(bool));
-	w->stack = wasmRoom(w, WASM_STACK, sizeof(*w->stack));
+	w->stack = wasmRoom(w, WASM_STACK + WASM_PAST, sizeof(*w->stack));
 	w->calls = wasmRoom(w, WASM_CALLS, sizeof(*w->calls));
 	for (uint32_t i = 0; i < w->tableCount; i++) {
 		struct Table* const t = &w->tables[i];

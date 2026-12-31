@@ -70,6 +70,8 @@ struct JitCode {
 	uint64_t* checked;          // by web: how far past it memory was found to be there, and in which block
 	uint32_t* checkedIn;
 	uint32_t block;
+	const uint32_t* s1Made;     // and the end of what put it there
+	uint32_t s1Web;             // the one whose pointer is in S1 just now
 	uint32_t flagsWeb;          // a compare's result that is in the flags alone, and the condition for it
 	int flagsCondition;
 };
@@ -211,6 +213,11 @@ static int take(struct JitCode* c, const struct Operand* p, int scratch) {
 		a64_ldr_x(&c->e, scratch, FRAME, p->place * 8);
 	}
 	return scratch;
+}
+
+static int takeOrZero(struct JitCode* c, const struct Operand* p, int scratch) {
+	const struct Web* const web = webOf(c, p);
+	return web->constant && web->reg < 0 && !web->number ? XZR : take(c, p, scratch);
 }
 
 // Eight bits for a number that a floating instruction can hold, or -1
@@ -457,6 +464,14 @@ static struct Address address(struct JitCode* c, const struct Operand* p, uint32
 	if (pointer) {
 		return (struct Address) { general[c->j->webs[web->pointer].reg], -1, offset };
 	}
+	if (offset % size == 0 && offset < 4096) {
+		if (c->s1Web != p->web) {
+			three(c, 0x8b204000, S1, MEMORY, a);
+			c->s1Web = p->web;
+			c->s1Made = c->e.p;
+		}
+		return (struct Address) { S1, -1, offset };
+	}
 	if (offset < 1 << 24) {
 		addTo(c, S1, MEMORY, offset);
 	} else {
@@ -516,6 +531,34 @@ static void store(struct JitCode* c, const union Word* pc, const struct Operand*
 		uint32_t const op = which == 2 ? 0xb8200000 : which == 3 ? 0xf8200000 : s->op;
 		int const reg = from->constant && from->reg < 0 && !from->number ? XZR : take(c, p + 1, S2);
 		access(c, op, reg, at, s->size);
+	}
+}
+
+// Two numbers of 32 bits, one after the other
+static void storePair(struct JitCode* c, const union Word* pc, const struct Operand* p) {
+	struct Address const at = address(c, p, (uint32_t) pc[1].lo, 8);
+	int from[2], base = at.base;
+	uint32_t offset = at.offset;
+	bool isFloat[2];
+	if (at.index >= 0) {
+		three(c, 0x8b204000, S1, base, at.index);
+		base = S1;
+	} else if (offset & 3 || offset > 252) {
+		addTo(c, S1, base, offset);
+		base = S1;
+		offset = 0;
+	}
+	for (int i = 0; i < 2; i++) {
+		const struct Web* const web = webOf(c, p + 1 + i);
+		isFloat[i] = web->reg >= 0 && web->floating;
+		from[i] = isFloat[i] ? floating[web->reg] : takeOrZero(c, p + 1 + i, i ? S2 : S0);
+	}
+	if (isFloat[0] == isFloat[1]) {
+		a64(&c->e, (isFloat[0] ? 0x2d000000 : 0x29000000) | offset / 4 << 15 | (uint32_t) from[1] << 10 | (uint32_t) base << 5 | (uint32_t) from[0]);
+		return;
+	}
+	for (uint32_t i = 0; i < 2; i++) {
+		a64(&c->e, (isFloat[i] ? (uint32_t) STR_S : 0xb9000000) | (offset / 4 + i) << 10 | (uint32_t) base << 5 | (uint32_t) from[i]);
 	}
 }
 
@@ -758,11 +801,6 @@ static void move(struct JitCode* c, const struct Operand* p) {
 	}
 }
 
-static int takeOrZero(struct JitCode* c, const struct Operand* p, int scratch) {
-	const struct Web* const web = webOf(c, p);
-	return web->constant && web->reg < 0 && !web->number ? XZR : take(c, p, scratch);
-}
-
 static void choose(struct JitCode* c, const struct Operand* p, int condition) {
 	const struct Web* const to = webOf(c, p + 3);
 	if (to->reg >= 0 && to->floating) {
@@ -976,7 +1014,7 @@ static void begin(struct JitCode* c, struct Kept* kept) {
 	a64_ldr_x(&c->e, S0, WASM, FIELD(savesEnd));
 	a64_cmp_x(&c->e, from, S0);
 	noRoom(c, A64_HS);
-	addTo(c, S0, FRAME, j->frame * 8);
+	addTo(c, S0, FRAME, j->ownFrame * 8);
 	a64_ldr_x(&c->e, S1, WASM, FIELD(stackEnd));
 	a64_cmp_x(&c->e, S0, S1);
 	noRoom(c, A64_HI);
@@ -1189,6 +1227,9 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 		}
 		case OP_NOTHING:
 			break;
+		case OP_STORE_PAIR:
+			storePair(c, pc, p);
+			break;
 		case OP_ENTER:
 			takeFuel(c);
 			break;
@@ -1206,6 +1247,8 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 		}
 	}
 }
+
+static bool spoilsAll(int op) { return op == OP_CALL || op == OP_CALL_INDIRECT || (op >= OP_MEMORY_GROW && op <= OP_ELEM_DROP); }
 
 bool backendFunction(struct JitCode* c, const struct Jit* j) {
 	struct Kept kept;
@@ -1232,12 +1275,19 @@ bool backendFunction(struct JitCode* c, const struct Jit* j) {
 		}
 		c->blocks[b] = c->e.p;
 		c->block = b;
+		c->s1Web = NO_WEB;
 		for (uint32_t i = j->blocks[b].first; i < j->blocks[b].end; i++) {
 			const struct Inst* const in = &j->insts[i];
+			const uint32_t* const from = c->e.p;
 			instruction(c, in, &kept);
+			for (const uint32_t* at = c->s1Made > from ? c->s1Made : from; c->s1Web != NO_WEB && at < c->e.p; at++) {
+				// (Anything that could have S1 as its result, or calls)
+				c->s1Web = (*at & 31) == S1 || spoilsAll(in->pc->op) ? NO_WEB : c->s1Web;
+			}
 			for (uint32_t o = 0; o < in->operandCount; o++) {
 				if (j->operands[in->operands + o].made) {
 					c->checked[j->operands[in->operands + o].web] = 0;
+					c->s1Web = c->s1Web == j->operands[in->operands + o].web ? NO_WEB : c->s1Web;
 					point(c, j->operands[in->operands + o].web);
 				}
 			}

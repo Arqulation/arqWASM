@@ -26,6 +26,7 @@ enum Op {
 	OP_FAR = 0xd8,              // 0x100 to 0x116
 	OP_ENTER = 0x118,           // (only in the recompiler's copies: a call whose function follows, inline.c)
 	OP_NOTHING,                 // (only in the recompiler, for one left out: better.c)
+	OP_STORE_PAIR,              // (as well: b and d, 32 bits each, to a plus the next word's lo and after it)
 	OP_MOVE = 0x120,            // d = a
 	OP_CONST,                   // d = the next word
 	OP_BR,                      // to the next word's lo, words from this one (as in every branch)
@@ -54,7 +55,7 @@ enum Op {
 // How many words an instruction is (none of the joined ones)
 static inline uint32_t wasmWords(const union Word* pc) {
 	switch (pc->op) {
-	case OP_CONST: case OP_BR: case OP_BR_IF: case OP_BR_IFNOT: case OP_CALL: case OP_CALL_INDIRECT: case OP_SELECT:
+	case OP_STORE_PAIR: case OP_CONST: case OP_BR: case OP_BR_IF: case OP_BR_IFNOT: case OP_CALL: case OP_CALL_INDIRECT: case OP_SELECT:
 	case OP_MEMORY_INIT: case OP_DATA_DROP: case OP_MEMORY_COPY: case OP_MEMORY_FILL:
 	case OP_TABLE_GROW: case OP_TABLE_FILL: case OP_TABLE_COPY: case OP_TABLE_INIT: case OP_ELEM_DROP:
 		return 2;
@@ -181,6 +182,7 @@ struct Wasm {
 	size_t errorSize;
 };
 
+enum { WASM_PAST = 0x1000 };        // places past the stack's end, for what compiled code has besides
 enum { WASM_STACK = 0x20000, WASM_CALLS = 0x4000, WASM_TABLE_LIMIT = 0x10000 };
 
 _Noreturn void wasmFail(struct Wasm* w, const char* format, ...) __attribute__((format(printf, 2, 3)));

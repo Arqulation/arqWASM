@@ -44,6 +44,7 @@ struct Inst {
 	uint32_t at;                // its word in the function's code
 	uint32_t operands, operandCount;    // what it takes, in the order of the interpreter's a, b, and then what it gives
 	uint32_t block;
+	bool safe;                  // a load of what is known to be there: it can be left out
 };
 
 // A value in a register that a call spoils, alive over it: it waits in its place in the frame
@@ -79,6 +80,7 @@ struct Jit {
 	const struct JitCopy* copy; // NULL: the function's own code
 	const union Word* code;
 	uint32_t words, frame;
+	uint32_t ownFrame;          // the frame without the places better.c added
 	struct Inst* insts;
 	uint32_t instCount;
 	uint32_t* blockAt;          // the block that starts at a word, or NO_WEB
@@ -105,7 +107,9 @@ extern const struct JitRegisters jitGeneral, jitFloating;
 enum { JIT_REGISTERS = 32 };
 
 // Leaves out what is worked out or loaded twice (better.c). False: there was no room for it, and nothing is lost
-bool jitBetter(struct Jit* j);
+// Out is what is taken after each block. The frame may get longer, by places that nothing has over a call
+bool jitBetter(struct Jit* j, const uint64_t* out, uint32_t setWords);
+enum { JIT_PLACES = 4095 };         // that a load reaches from the frame's start
 
 struct JitCode;
 struct JitCode* backendBegin(struct Wasm* w);

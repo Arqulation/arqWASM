@@ -16,7 +16,6 @@
 #include <string.h>
 
 enum {
-	MOST_PLACES = 4095,         // that a load reaches from the frame's start
 	MOST_BITS = 1 << 27,        // places by blocks, and
 	MOST_NODES = 1 << 22,       // pieces of values: more is no real program's
 };
@@ -93,6 +92,12 @@ static void describe(struct Work* k, const union Word* pc) {
 	int op = pc->op;
 	if (op >= 0x28 + OP_FAR && op <= 0x3e + OP_FAR) {
 		op -= OP_FAR;
+	}
+	if (op == OP_STORE_PAIR) {
+		operand(k, pc->a, KIND_I, false);
+		operand(k, pc->b, KIND_ANY, false);
+		operand(k, pc->d, KIND_ANY, false);
+		return;
 	}
 	if (op <= 0x35) {
 		operand(k, pc->a, KIND_I, false);
@@ -390,6 +395,7 @@ static bool findBlocks(struct Work* k) {
 // --- Webs
 
 static bool has(const uint64_t* set, uint32_t place) { return set[place >> 6] >> (place & 63) & 1; }
+// (The places past the function's own are only used inside a block)
 static void put(uint64_t* set, uint32_t place) { set[place >> 6] |= 1ull << (place & 63); }
 
 static void findAlive(struct Work* k) {
@@ -400,6 +406,9 @@ static void findAlive(struct Work* k) {
 			const struct Inst* const in = &j->insts[i];
 			for (uint32_t o = 0; o < in->operandCount; o++) {
 				const struct Operand* const p = &j->operands[in->operands + o];
+				if (p->place >= j->ownFrame) {
+					continue;
+				}
 				if (p->made) {
 					put(k->makes + b * n, p->place);
 				} else if (!has(k->makes + b * n, p->place)) {
@@ -560,7 +569,7 @@ static bool findWebs(struct Work* k) {
 
 // --- Registers
 
-static bool isMemory(int op) { return op <= 0x3e || (op >= 0x28 + OP_FAR && op <= 0x3e + OP_FAR); }
+static bool isMemory(int op) { return op <= 0x3e || op == OP_STORE_PAIR || (op >= 0x28 + OP_FAR && op <= 0x3e + OP_FAR); }
 
 // What each web would gain by a register, and of which kind
 static void weigh(struct Work* k) {
@@ -606,7 +615,7 @@ static void weigh(struct Work* k) {
 			web->constant &= web->makers == 1;
 			// (A constant address goes into the load itself, and making a constant is no gain)
 			// (Nor is it for a zero that is stored)
-			bool const free = p->kind == KIND_HOME || (web->constant && !web->number && o == 1 && isMemory(in->pc->op)) || (web->constant && (p->made || (o == 0 && isMemory(in->pc->op))));
+			bool const free = p->kind == KIND_HOME || (web->constant && !web->number && o >= 1 && isMemory(in->pc->op)) || (web->constant && (p->made || (o == 0 && isMemory(in->pc->op))));
 			web->weight += free ? 0 : weight;
 			floats[p->web] += p->kind == KIND_F || p->kind == KIND_D ? weight : p->kind == KIND_I || p->kind == KIND_L ? -weight : 0;
 		}
@@ -641,7 +650,7 @@ static void addPointers(struct Work* k) {
 		}
 		double const weight = j->blocks[in->block].weight;
 		int const op = pc->op, near = op >= 0x28 + OP_FAR && op <= 0x3e + OP_FAR ? op - OP_FAR : op;
-		if (near <= 0x3e && (near != op || (near <= 0x35 ? pc->b : pc->d))) {
+		if (op == OP_STORE_PAIR || (near <= 0x3e && (near != op || (near <= 0x35 ? pc->b : pc->d)))) {
 			gains[j->operands[in->operands].web] += weight;
 		}
 		for (uint32_t o = 0; o < in->operandCount; o++) {
@@ -838,30 +847,36 @@ static bool onlyMakes(int op) {
 static void leaveOut(struct Work* k) {
 	static const union Word nothing = { .op = OP_NOTHING };
 	struct Jit* const j = &k->j;
-	for (uint32_t b = 0; b < j->blockCount; b++) {
+	bool* const passing = malloc(j->frame - j->ownFrame + 1);
+	for (uint32_t b = 0; passing && b < j->blockCount; b++) {
 		if (!j->blocks[b].reached) {
 			continue;
 		}
 		uint64_t* const alive = k->out + (size_t) b * k->setWords;
+		memset(passing, 0, j->frame - j->ownFrame);
 		for (uint32_t i = j->blocks[b].end; i-- > j->blocks[b].first;) {
 			struct Inst* const in = &j->insts[i];
 			const struct Operand* const p = &j->operands[in->operands];
-			if (onlyMakes(in->pc->op) && !has(alive, p[in->operandCount - 1].place)) {
+			uint32_t const to = in->operandCount ? p[in->operandCount - 1].place : 0;
+			if ((onlyMakes(in->pc->op) || in->safe) && !(to < j->ownFrame ? has(alive, to) : passing[to - j->ownFrame])) {
 				in->pc = &nothing;
 				continue;
 			}
 			for (uint32_t o = 0; o < in->operandCount; o++) {
-				if (p[o].made) {
+				if (p[o].place >= j->ownFrame) {
+					passing[p[o].place - j->ownFrame] = !p[o].made;     // (never both made and taken)
+				} else if (p[o].made) {
 					alive[p[o].place >> 6] &= ~(1ull << (p[o].place & 63));
 				}
 			}
 			for (uint32_t o = 0; o < in->operandCount; o++) {
-				if (!p[o].made) {
+				if (!p[o].made && p[o].place < j->ownFrame) {
 					put(alive, p[o].place);
 				}
 			}
 		}
 	}
+	free(passing);
 }
 
 static bool compile(struct JitCode* c, struct Wasm* w, const struct Function* f, const struct JitCopy* copy, bool better) {
@@ -872,7 +887,7 @@ static bool compile(struct JitCode* c, struct Wasm* w, const struct Function* f,
 		j->words = copy->words;
 		j->frame = copy->frame;
 	}
-	bool good = j->frame <= MOST_PLACES && j->words && findBlocks(&k);
+	bool good = j->frame <= JIT_PLACES && j->words && findBlocks(&k);
 	k.setWords = j->frame / 64 + 1;
 	good = good && (uint64_t) j->blockCount * k.setWords * 64 <= MOST_BITS && j->instCount < 1 << 28;
 	if (good) {
@@ -890,8 +905,19 @@ static bool compile(struct JitCode* c, struct Wasm* w, const struct Function* f,
 		}
 	}
 	good = good && describeAll(&k);
+	j->ownFrame = j->frame;
 	if (good && better) {
-		good = jitBetter(j) && describeAll(&k);
+		findAlive(&k);
+		good = jitBetter(j, k.out, k.setWords);
+		uint32_t* const more = good ? realloc(k.current, (j->frame + 1) * sizeof(*k.current)) : NULL;
+		k.current = more ? more : k.current;
+		uint32_t* const entry = good ? realloc(j->entry, (j->frame + 1) * sizeof(*j->entry)) : NULL;
+		j->entry = entry ? entry : j->entry;
+		if (entry) {
+			memset(j->entry, 0xff, (j->frame + 1) * sizeof(*j->entry));
+		}
+		good = more && entry && describeAll(&k);
+		memset(k.in, 0, (size_t) j->blockCount * k.setWords * 4 * sizeof(*k.in));
 		if (good) {
 			findAlive(&k);
 			leaveOut(&k);
