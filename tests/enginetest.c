@@ -8,6 +8,7 @@
 #include "wasm/wasm.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static const uint8_t toItself[] = {   // loop (result i32) br 0 end
 	0, 'a', 's', 'm', 1, 0, 0, 0, 1, 5, 1, 0x60, 0, 1, 0x7f, 3, 2, 1, 0, 10, 11, 1, 9, 0, 0x03, 0x7f, 0x0c, 0, 0x41, 1, 0x0b, 0x0b,
@@ -29,6 +30,10 @@ static uint8_t deep[] = {
 
 static const uint8_t ownMemory[] = {  // a memory of 9 pages; i32.const 0x20000 i32.load
 	0, 'a', 's', 'm', 1, 0, 0, 0, 1, 5, 1, 0x60, 0, 1, 0x7f, 3, 2, 1, 0, 5, 4, 1, 1, 9, 9, 10, 11, 1, 9, 0, 0x41, 0x80, 0x80, 8, 0x28, 2, 0, 0x0b,
+};
+
+static const uint8_t halfGlobal[] = {  // a global f32 that is set to an f64 parameter's f32.demote_f64
+	0, 'a', 's', 'm', 1, 0, 0, 0, 1, 5, 1, 0x60, 1, 0x7c, 0, 3, 2, 1, 0, 6, 9, 1, 0x7d, 1, 0x43, 0, 0, 0, 0, 0x0b, 10, 9, 1, 7, 0, 0x20, 0, 0xb6, 0x24, 0, 0x0b,
 };
 
 static int failures;
@@ -103,11 +108,42 @@ static void fillsAlike(int outer, int inner) {
 	}
 }
 
+// A state has nothing above a global's 32 bits, compiled too, and so can be loaded
+static void savesHalfGlobal(void) {
+	struct WasmHost const host = { .pageLimit = 1 };
+	uint8_t states[2][64] = { { 0 } };
+	for (int interpret = 0; interpret < 2; interpret++) {
+		char error[200] = "";
+		union WasmValue values[1] = { { .d = 1234.5678 } };
+		int64_t fuel = 1000;
+		struct Wasm* const w = wasmLoad(halfGlobal, sizeof(halfGlobal), &host, error, sizeof(error));
+		if (!w || wasmReset(w) || wasmStateSize(w) > sizeof(states[0])) {
+			printf("FAILED: a global's module: %s\n", error);
+			failures++;
+			wasmFree(w);
+			return;
+		}
+		wasmInterpret(w, interpret);
+		enum WasmTrap const trap = wasmCall(w, 0, values, &fuel);
+		wasmSaveState(w, states[interpret]);
+		if (trap || !wasmLoadState(w, states[interpret], wasmStateSize(w))) {
+			printf("FAILED: a state with a 32-bit global isn't taken back, %s\n", interpret ? "interpreted" : "compiled");
+			failures++;
+		}
+		wasmFree(w);
+	}
+	if (memcmp(states[0], states[1], sizeof(states[0]))) {
+		printf("FAILED: a 32-bit global is another one compiled\n");
+		failures++;
+	}
+}
+
 int main(void) {
 	stops(toItself, sizeof(toItself), WASM_TOO_LONG, "a branch to itself");
 	stops(byTable, sizeof(byTable), WASM_TOO_LONG, "a table's branch back");
 	stops(onItself, sizeof(onItself), WASM_STACK_FULL, "a function that calls itself");
 	keepsToHostMemory();
+	savesHalfGlobal();
 	fillsAlike(0, 0);
 	fillsAlike(20, 1);
 	fillsAlike(20, 100);

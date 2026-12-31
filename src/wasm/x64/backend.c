@@ -1449,7 +1449,8 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 				break;
 			}
 			int a = take(c, p, S0);
-			if (op == OP_GLOBAL_SET32 && a != S0 && !web->clean) {
+			// (Its upper half is part of a state, and what was a float or in the frame may have anything there)
+			if (op == OP_GLOBAL_SET32 && !(web->clean && web->reg >= 0 && !web->floating)) {
 				xMovRR(e, 4, S0, a);
 				a = S0;
 			}
