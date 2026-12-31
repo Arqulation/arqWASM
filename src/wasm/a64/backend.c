@@ -29,6 +29,7 @@ enum { MOST_CODE = 1 << 20 };   // that a conditional branch reaches
 
 static const uint8_t general[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 19, 20, 21, 22, 23, 24 };
 static const uint8_t floating[] = { 0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 8, 9, 10, 11, 12, 13, 14, 15 };
+const bool jitPointers = true;
 const struct JitRegisters jitGeneral = { sizeof(general), 15 }, jitFloating = { sizeof(floating), 21 };
 
 #define FIELD(name) ((uint32_t) offsetof(struct Wasm, name))
@@ -36,6 +37,12 @@ const struct JitRegisters jitGeneral = { sizeof(general), 15 }, jitFloating = { 
 struct Site {
 	uint32_t* at;
 	uint32_t to;                // a block, a trap or a function
+};
+
+struct Late {
+	uint32_t* at, * back;
+	uint32_t room;              // the highest address that will do
+	uint8_t reg;
 };
 
 struct Sites {
@@ -58,6 +65,8 @@ struct JitCode {
 	const uint32_t** blocks;    // where each is
 	uint32_t crossing;          // the first that may still come
 	struct Sites branches, traps;
+	struct Late* lates;         // checks that the quick one leaves to be done exactly, after the code
+	size_t lateCount, lateRoom;
 	uint64_t* checked;          // by web: how far past it memory was found to be there, and in which block
 	uint32_t* checkedIn;
 	uint32_t block;
@@ -149,6 +158,35 @@ static void trap(struct JitCode* c, uint32_t why) { remember(c, &c->traps, a64_b
 static void takeFuel(struct JitCode* c) {
 	a64(&c->e, 0xf1000400 | FUEL << 5 | FUEL);
 	trapIf(c, A64_MI, WASM_TOO_LONG);
+}
+
+// Traps if the address in a register is above room, which is 0xf000 or more: nearly all are below that, and
+// it takes one instruction less to see that. S2 may be lost
+static void checkQuick(struct JitCode* c, int reg, uint32_t room) {
+	if (c->lateCount == c->lateRoom) {
+		size_t const more = c->lateRoom * 2 + 64;
+		void* const list = realloc(c->lates, more * sizeof(*c->lates));
+		if (!list) {
+			c->failed = true;
+			return;
+		}
+		c->lates = list;
+		c->lateRoom = more;
+	}
+	a64(&c->e, 0x71403c1f | (uint32_t) reg << 5);       // cmp reg, #0xf000
+	uint32_t* const at = a64_bcond(&c->e, A64_HS);
+	c->lates[c->lateCount++] = (struct Late) { at, c->e.p, room, (uint8_t) reg };
+}
+
+static void lateChecks(struct JitCode* c) {
+	for (size_t i = 0; i < c->lateCount && !c->failed; i++) {
+		const struct Late* const l = &c->lates[i];
+		a64_patch(l->at, c->e.p);
+		a64_mov_w_imm(&c->e, S2, l->room);
+		a64_cmp_w(&c->e, l->reg, S2);
+		trapIf(c, A64_HI, WASM_MEMORY_BOUNDS);
+		a64_patch(a64_b(&c->e), l->back);
+	}
 }
 
 // --- Webs to and from registers
@@ -278,6 +316,16 @@ static void fromFrame(struct JitCode* c, const struct Operand* p) {
 	}
 }
 
+// A web's pointer, once the web has a new value
+static void point(struct JitCode* c, uint32_t web) {
+	const struct Web* const w = &c->j->webs[web];
+	if (w->pointer == NO_WEB || c->j->webs[w->pointer].reg < 0) {
+		return;
+	}
+	struct Operand const p = { .place = w->place, .web = web, .kind = KIND_I };
+	three(c, 0x8b204000, general[c->j->webs[w->pointer].reg], MEMORY, take(c, &p, S0));
+}
+
 // --- Branches
 
 // To a block when the condition (A64_AL: always) is met; one back takes fuel, as in the interpreter
@@ -372,8 +420,9 @@ static struct Address address(struct JitCode* c, const struct Operand* p, uint32
 		}
 		return (struct Address) { MEMORY, -1, (uint32_t) at };
 	}
-	int const a = take(c, p, S0);
-	if (known(c, p->web) < reach) {
+	bool const pointer = offset && web->pointer != NO_WEB && c->j->webs[web->pointer].reg >= 0, check = known(c, p->web) < reach;
+	int const a = pointer && !check ? -1 : take(c, p, S0);
+	if (check) {
 		c->checked[p->web] = reach;
 		c->checkedIn[p->web] = c->block;
 		if (most && reach > most) {
@@ -386,13 +435,12 @@ static struct Address address(struct JitCode* c, const struct Operand* p, uint32
 				compareWith(c, a, (uint32_t) room + 1);
 				trapIf(c, A64_HS, WASM_MEMORY_BOUNDS);
 			} else {
-				if (room < 4096) {
-					a64_cmp_w_imm(&c->e, a, (uint32_t) room);
+				if (room >= 0xf000 && room < 0x10000) {
+					checkQuick(c, a, (uint32_t) room);
 				} else {
-					a64_mov_w_imm(&c->e, S2, (uint32_t) room);
-					a64_cmp_w(&c->e, a, S2);
+					compareWith(c, a, (uint32_t) room);
+					trapIf(c, A64_HI, WASM_MEMORY_BOUNDS);
 				}
-				trapIf(c, A64_HI, WASM_MEMORY_BOUNDS);
 			}
 		} else {
 			number(c, S2, reach);
@@ -405,6 +453,9 @@ static struct Address address(struct JitCode* c, const struct Operand* p, uint32
 	}
 	if (!offset) {
 		return (struct Address) { MEMORY, a, 0 };
+	}
+	if (pointer) {
+		return (struct Address) { general[c->j->webs[web->pointer].reg], -1, offset };
 	}
 	if (offset < 1 << 24) {
 		addTo(c, S1, MEMORY, offset);
@@ -707,6 +758,11 @@ static void move(struct JitCode* c, const struct Operand* p) {
 	}
 }
 
+static int takeOrZero(struct JitCode* c, const struct Operand* p, int scratch) {
+	const struct Web* const web = webOf(c, p);
+	return web->constant && web->reg < 0 && !web->number ? XZR : take(c, p, scratch);
+}
+
 static void choose(struct JitCode* c, const struct Operand* p, int condition) {
 	const struct Web* const to = webOf(c, p + 3);
 	if (to->reg >= 0 && to->floating) {
@@ -714,7 +770,7 @@ static void choose(struct JitCode* c, const struct Operand* p, int condition) {
 		three(c, 0x1e600c00 | (uint32_t) condition << 12, d, a, b);
 		return;
 	}
-	int const a = take(c, p, S0), b = take(c, p + 1, S1), d = place(c, p + 3, S0);
+	int const a = takeOrZero(c, p, S0), b = takeOrZero(c, p + 1, S1), d = place(c, p + 3, S0);
 	a64_csel_x(&c->e, d, a, b, condition);
 	give(c, p + 3, d);
 }
@@ -729,7 +785,12 @@ static void aside(struct JitCode* c, const struct Inst* in, bool back) {
 	for (uint32_t i = c->crossing; i < j->crossingCount && j->crossings[i].inst == inst; i++) {
 		const struct Web* const web = &j->webs[j->crossings[i].web];
 		uint32_t const reg = (uint32_t) registerOf(web);
-		if (web->constant && !back) {
+		if ((web->constant || web->isPointer) && !back) {
+			continue;
+		}
+		if (web->isPointer) {
+			// (The one it belongs to comes before it, so it is back)
+			point(c, (uint32_t) web->number);
 			continue;
 		}
 		if (web->constant && web->floating) {
@@ -935,6 +996,7 @@ static void begin(struct JitCode* c, struct Kept* kept) {
 		} else {
 			give(c, &p, XZR);
 		}
+		point(c, p.web);
 	}
 }
 
@@ -955,7 +1017,7 @@ static bool staysInFlags(const struct Jit* j, const struct Inst* in, uint32_t we
 	const struct Inst* const end = j->insts + j->blocks[in->block].end;
 	for (const struct Inst* next = in + 1; left && next < end; next++) {
 		const struct Operand* const q = &j->operands[next->operands];
-		int const op = j->code[next->at].op;
+		int const op = next->pc->op;
 		bool const takesIt = op == OP_BR_IF || op == OP_BR_IFNOT || op == OP_SELECT;
 		if (takesIt) {
 			if (q[op == OP_SELECT ? 2 : 0].web != web || (op == OP_SELECT && (q[0].web == web || q[1].web == web))) {
@@ -965,7 +1027,7 @@ static bool staysInFlags(const struct Jit* j, const struct Inst* in, uint32_t we
 			continue;
 		}
 		int const which = op >= 0x67 && op <= 0x78 ? op - 0x67 : op >= 0x79 && op <= 0x8a ? op - 0x79 : -1;
-		bool const keeps = op == OP_MOVE || op == OP_CONST || op == OP_GLOBAL_GET || op == OP_GLOBAL_SET32 || op == OP_GLOBAL_SET64 ||
+		bool const keeps = op == OP_NOTHING || op == OP_MOVE || op == OP_CONST || op == OP_GLOBAL_GET || op == OP_GLOBAL_SET32 || op == OP_GLOBAL_SET64 ||
 			(which >= 0 && (which < 6 || which > 9)) || (op >= 0x8b && op <= 0xa6) || (op >= OP_I32_IMM && op < OP_I32_CMP_IMM);
 		for (uint32_t o = 0; o < next->operandCount; o++) {
 			if (q[o].web == web) {
@@ -981,7 +1043,7 @@ static bool staysInFlags(const struct Jit* j, const struct Inst* in, uint32_t we
 
 static void instruction(struct JitCode* c, const struct Inst* in, const struct Kept* kept) {
 	const struct Jit* const j = c->j;
-	const union Word* const pc = j->code + in->at;
+	const union Word* const pc = in->pc;
 	const struct Operand* const p = &j->operands[in->operands];
 	int const op = pc->op;
 	int const nearer = op >= 0x28 + OP_FAR && op <= 0x3e + OP_FAR ? op - OP_FAR : op;
@@ -1109,8 +1171,8 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 			break;
 		}
 		case OP_GLOBAL_SET32: case OP_GLOBAL_SET64: {
-			int a = take(c, p, S0);
-			if (op == OP_GLOBAL_SET32) {
+			int a = takeOrZero(c, p, S0);
+			if (a != XZR && op == OP_GLOBAL_SET32 && !(webOf(c, p)->clean && webOf(c, p)->reg >= 0 && !webOf(c, p)->floating)) {
 				a64_mov_w(&c->e, S0, a);
 				a = S0;
 			}
@@ -1125,6 +1187,8 @@ static void instruction(struct JitCode* c, const struct Inst* in, const struct K
 			give(c, p + 1, d);
 			break;
 		}
+		case OP_NOTHING:
+			break;
 		case OP_ENTER:
 			takeFuel(c);
 			break;
@@ -1147,7 +1211,7 @@ bool backendFunction(struct JitCode* c, const struct Jit* j) {
 	struct Kept kept;
 	const uint32_t* const start = c->e.p;
 	c->j = j;
-	c->branches.count = c->traps.count = 0;
+	c->branches.count = c->traps.count = c->lateCount = 0;
 	c->crossing = 0;
 	c->flagsWeb = NO_WEB;
 	size_t const calls = c->calls.count;
@@ -1174,9 +1238,13 @@ bool backendFunction(struct JitCode* c, const struct Jit* j) {
 			for (uint32_t o = 0; o < in->operandCount; o++) {
 				if (j->operands[in->operands + o].made) {
 					c->checked[j->operands[in->operands + o].web] = 0;
+					point(c, j->operands[in->operands + o].web);
 				}
 			}
 		}
+	}
+	if (good) {
+		lateChecks(c);
 	}
 	for (uint32_t why = 1; good && why <= TRAP_GIVEN; why++) {
 		const uint32_t* stub = NULL;
@@ -1300,7 +1368,9 @@ bool backendEnd(struct JitCode* c) {
 	free(c->calls.list);
 	free(c->branches.list);
 	free(c->traps.list);
+	free(c->lates);
 	c->calls.list = c->branches.list = c->traps.list = NULL;
+	c->lates = NULL;
 	if (mprotect(c->start, c->size, PROT_READ | PROT_EXEC)) {
 		return false;
 	}
@@ -1322,6 +1392,7 @@ void backendFree(struct JitCode* c) {
 	free(c->calls.list);
 	free(c->branches.list);
 	free(c->traps.list);
+	free(c->lates);
 	free(c);
 }
 

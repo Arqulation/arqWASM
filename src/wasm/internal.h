@@ -25,6 +25,7 @@ enum Op {
 	// OP_FAR, have it in the next word
 	OP_FAR = 0xd8,              // 0x100 to 0x116
 	OP_ENTER = 0x118,           // (only in the recompiler's copies: a call whose function follows, inline.c)
+	OP_NOTHING,                 // (only in the recompiler, for one left out: better.c)
 	OP_MOVE = 0x120,            // d = a
 	OP_CONST,                   // d = the next word
 	OP_BR,                      // to the next word's lo, words from this one (as in every branch)

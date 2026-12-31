@@ -32,10 +32,15 @@ struct Web {
 	uint32_t alike;             // one it is moved to or from, whose register would suit it, or NO_WEB
 	uint32_t pieces, pieceCount;
 	uint32_t place;             // in the frame
+	bool clean;                 // 32 bits with nothing above them, when it is in a register
+	uint32_t pointer;           // the web that has this one's address in the computer's memory, or NO_WEB
+	bool isPointer;             // it is such a one, and number is the web it belongs to
 };
 #define NO_WEB 0xffffffffu
 
 struct Inst {
+	const union Word* pc;       // what it is now: in the function's code, or its own words when it was changed
+	union Word own[2];
 	uint32_t at;                // its word in the function's code
 	uint32_t operands, operandCount;    // what it takes, in the order of the interpreter's a, b, and then what it gives
 	uint32_t block;
@@ -50,6 +55,7 @@ struct JitBlock {
 	uint32_t first, end;        // instructions
 	double weight;              // how often it runs, at a guess
 	uint32_t before;            // the last block that every way here goes through (the first block: itself)
+	uint32_t loopEnd;           // the block after the last of the loop that starts here, or 0
 	bool reached;
 };
 
@@ -94,8 +100,12 @@ struct Jit {
 // How many registers there are of each kind for webs. Those from kept on stay as they are over a call; a
 // function that uses them saves them. What is in the others over a call is put away and taken back.
 struct JitRegisters { int count, kept; };
+extern const bool jitPointers;     // whether addresses with a number to add are better kept as pointers
 extern const struct JitRegisters jitGeneral, jitFloating;
 enum { JIT_REGISTERS = 32 };
+
+// Leaves out what is worked out or loaded twice (better.c). False: there was no room for it, and nothing is lost
+bool jitBetter(struct Jit* j);
 
 struct JitCode;
 struct JitCode* backendBegin(struct Wasm* w);

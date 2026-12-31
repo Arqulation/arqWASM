@@ -235,7 +235,7 @@ static bool guess(struct Jit* j, const uint32_t* lasts) {
 	for (uint32_t b = 0; good && b < j->blockCount; b++) {
 		bool found = false;
 		for (uint32_t i = j->blocks[b].first; i < j->blocks[b].end; i++) {
-			found |= spoils(j->code + j->insts[i].at);
+			found |= spoils(j->insts[i].pc);
 		}
 		calls[b + 1] = calls[b] + found;
 	}
@@ -281,7 +281,7 @@ static void findBefore(struct Jit* j) {
 		j->blocks[b].before = NO_WEB;
 	}
 	for (uint32_t b = 0; b < j->blockCount; b++) {
-		uint32_t const at = j->insts[j->blocks[b].end - 1].at, ways = jitBranchCount(j->code + at);
+		uint32_t const at = j->insts[j->blocks[b].end - 1].at, ways = jitBranchCount(j->insts[j->blocks[b].end - 1].pc);
 		for (uint32_t i = 0; j->blocks[b].reached && i <= ways; i++) {
 			if (i == ways && !goesOn(j->code[at].op)) {
 				break;
@@ -340,6 +340,7 @@ static bool findBlocks(struct Work* k) {
 			j->blocks[block].first = n;
 		}
 		j->insts[n].at = at;
+		j->insts[n].pc = j->code + at;
 		j->insts[n].block = block;
 		j->blocks[block].end = n + 1;
 	}
@@ -376,6 +377,9 @@ static bool findBlocks(struct Work* k) {
 				lasts[j->blockAt[to]] = b + 1;
 			}
 		}
+	}
+	for (uint32_t b = 0; b < j->blockCount; b++) {
+		j->blocks[b].loopEnd = lasts[b];
 	}
 	bool const good = guess(j, lasts);
 	findBefore(j);
@@ -492,7 +496,7 @@ static bool findWebs(struct Work* k) {
 				p->web = k->current[p->place];
 			}
 		}
-		uint32_t const at = j->insts[j->blocks[b].end - 1].at, ways = jitBranchCount(j->code + at);
+		uint32_t const at = j->insts[j->blocks[b].end - 1].at, ways = jitBranchCount(j->insts[j->blocks[b].end - 1].pc);
 		for (uint32_t i = 0; i <= ways && !k->failed; i++) {
 			if (i == ways && !goesOn(j->code[at].op)) {
 				break;
@@ -514,7 +518,7 @@ static bool findWebs(struct Work* k) {
 		uint32_t const root = rootOf(k->nodes, i);
 		number[i] = root == i ? j->webCount++ : number[root];
 	}
-	j->webs = calloc(j->webCount + 1, sizeof(*j->webs));
+	j->webs = calloc(j->webCount * 2 + 1, sizeof(*j->webs));       // (with room for pointers)
 	k->pieces = malloc(k->nodeCount * sizeof(*k->pieces));
 	if (!number || !j->webs || !k->pieces) {
 		free(number);
@@ -528,6 +532,8 @@ static bool findWebs(struct Work* k) {
 		j->webs[i].pieces = at;
 		j->webs[i].reg = -1;
 		j->webs[i].alike = NO_WEB;
+		j->webs[i].pointer = NO_WEB;
+		j->webs[i].clean = true;
 		at += j->webs[i].pieceCount;
 		j->webs[i].pieceCount = 0;
 	}
@@ -546,6 +552,7 @@ static bool findWebs(struct Work* k) {
 	for (uint32_t i = k->blockNodes[0]; i < k->blockNodes[1]; i++) {
 		j->entry[k->nodes[i].place] = number[i];
 		j->webs[number[i]].makers++;
+		j->webs[number[i]].clean = false;
 	}
 	free(number);
 	return true;
@@ -565,7 +572,7 @@ static void weigh(struct Work* k) {
 	}
 	for (uint32_t i = 0; i < j->instCount; i++) {
 		const struct Inst* const in = &j->insts[i];
-		const union Word* const pc = j->code + in->at;
+		const union Word* const pc = in->pc;
 		if (!j->blocks[in->block].reached) {
 			continue;
 		}
@@ -576,6 +583,7 @@ static void weigh(struct Work* k) {
 				web->makers++;
 				web->constant = pc->op == OP_CONST;
 				web->number = pc[1].whole;
+				web->clean &= p->kind == KIND_I;
 			} else {
 				web->uses++;
 			}
@@ -597,7 +605,8 @@ static void weigh(struct Work* k) {
 			struct Web* const web = &j->webs[p->web];
 			web->constant &= web->makers == 1;
 			// (A constant address goes into the load itself, and making a constant is no gain)
-			bool const free = p->kind == KIND_HOME || (web->constant && (p->made || (o == 0 && isMemory(j->code[in->at].op))));
+			// (Nor is it for a zero that is stored)
+			bool const free = p->kind == KIND_HOME || (web->constant && !web->number && o == 1 && isMemory(in->pc->op)) || (web->constant && (p->made || (o == 0 && isMemory(in->pc->op))));
 			web->weight += free ? 0 : weight;
 			floats[p->web] += p->kind == KIND_F || p->kind == KIND_D ? weight : p->kind == KIND_I || p->kind == KIND_L ? -weight : 0;
 		}
@@ -614,6 +623,51 @@ static void weigh(struct Work* k) {
 		}
 	}
 	free(floats);
+}
+
+// Gives webs that are often addresses with a number to add a second one, which is where they point to in the
+// computer's memory: the loads and stores then need no instruction to add. It lives where the first does.
+static void addPointers(struct Work* k) {
+	struct Jit* const j = &k->j;
+	if (!jitPointers || j->w->memoryMin != j->w->memoryMax) {
+		return;
+	}
+	double* const gains = calloc(j->webCount + 1, sizeof(*gains));
+	for (uint32_t i = 0; gains && i < j->instCount; i++) {
+		const struct Inst* const in = &j->insts[i];
+		const union Word* const pc = in->pc;
+		if (!j->blocks[in->block].reached) {
+			continue;
+		}
+		double const weight = j->blocks[in->block].weight;
+		int const op = pc->op, near = op >= 0x28 + OP_FAR && op <= 0x3e + OP_FAR ? op - OP_FAR : op;
+		if (near <= 0x3e && (near != op || (near <= 0x35 ? pc->b : pc->d))) {
+			gains[j->operands[in->operands].web] += weight;
+		}
+		for (uint32_t o = 0; o < in->operandCount; o++) {
+			gains[j->operands[in->operands + o].web] -= j->operands[in->operands + o].made ? weight : 0;
+		}
+	}
+	uint32_t const count = j->webCount;
+	for (uint32_t i = 0; gains && i < j->frame; i++) {
+		if (j->entry[i] != NO_WEB) {
+			gains[j->entry[i]] -= j->blocks[0].weight;
+		}
+	}
+	for (uint32_t i = 0; gains && i < count; i++) {
+		if (gains[i] <= 0 || j->webs[i].floating || j->webs[i].constant) {
+			continue;
+		}
+		struct Web* const web = &j->webs[j->webCount];
+		*web = j->webs[i];
+		web->weight = gains[i];
+		web->alike = web->pointer = NO_WEB;
+		web->isPointer = true;
+		web->number = i;
+		web->uses = 1;
+		j->webs[i].pointer = j->webCount++;
+	}
+	free(gains);
 }
 
 struct Choice {
@@ -718,7 +772,7 @@ static void giveRegisters(struct Work* k) {
 		return;
 	}
 	for (uint32_t i = 0; i < j->instCount; i++) {
-		if (j->blocks[j->insts[i].block].reached && spoils(j->code + j->insts[i].at)) {
+		if (j->blocks[j->insts[i].block].reached && spoils(j->insts[i].pc)) {
 			k->calls[k->callCount++] = i;
 		}
 	}
@@ -736,7 +790,7 @@ static void giveRegisters(struct Work* k) {
 		// Alive over calls, it had better have a register that stays; or else, if that is still a gain, one
 		// that is put away for each
 		int const kept = web->floating ? jitFloating.kept : jitGeneral.kept;
-		double const cost = crossingCost(k, web);
+		double const cost = crossingCost(k, web) * (web->isPointer ? 0.5 : 1);
 		int const first = cost > 0 ? kept : 0, last = cost > 0 && cost < web->weight ? registers + kept : registers;
 		if (web->alike != NO_WEB && j->webs[web->alike].reg >= first && j->webs[web->alike].floating == web->floating && fits(k, web, mine + each * (size_t) j->webs[web->alike].reg)) {
 			web->reg = j->webs[web->alike].reg;
@@ -762,7 +816,55 @@ static void giveRegisters(struct Work* k) {
 
 // --- All of it
 
-static bool compile(struct JitCode* c, struct Wasm* w, const struct Function* f, const struct JitCopy* copy) {
+static bool describeAll(struct Work* k) {
+	struct Jit* const j = &k->j;
+	j->operandCount = 0;
+	for (uint32_t i = 0; i < j->instCount && !k->failed; i++) {
+		j->insts[i].operands = (uint32_t) j->operandCount;
+		describe(k, j->insts[i].pc);
+		j->insts[i].operandCount = (uint32_t) j->operandCount - j->insts[i].operands;
+	}
+	return !k->failed;
+}
+
+// Whether it does nothing but make its result
+static bool onlyMakes(int op) {
+	bool const mayTrap = (op >= 0x6d && op <= 0x70) || (op >= 0x7f && op <= 0x82) || (op >= 0xa8 && op <= 0xab) || (op >= 0xae && op <= 0xb1);
+	return (op >= 0x45 && op <= 0xc4 && !mayTrap) || op == OP_MOVE || op == OP_CONST || op == OP_SELECT || op == OP_GLOBAL_GET || op == OP_MEMORY_SIZE ||
+		op == OP_REF_NULL || (op >= OP_SATURATE && op < OP_BR_CMP);
+}
+
+// Takes out what makes something nothing takes
+static void leaveOut(struct Work* k) {
+	static const union Word nothing = { .op = OP_NOTHING };
+	struct Jit* const j = &k->j;
+	for (uint32_t b = 0; b < j->blockCount; b++) {
+		if (!j->blocks[b].reached) {
+			continue;
+		}
+		uint64_t* const alive = k->out + (size_t) b * k->setWords;
+		for (uint32_t i = j->blocks[b].end; i-- > j->blocks[b].first;) {
+			struct Inst* const in = &j->insts[i];
+			const struct Operand* const p = &j->operands[in->operands];
+			if (onlyMakes(in->pc->op) && !has(alive, p[in->operandCount - 1].place)) {
+				in->pc = &nothing;
+				continue;
+			}
+			for (uint32_t o = 0; o < in->operandCount; o++) {
+				if (p[o].made) {
+					alive[p[o].place >> 6] &= ~(1ull << (p[o].place & 63));
+				}
+			}
+			for (uint32_t o = 0; o < in->operandCount; o++) {
+				if (!p[o].made) {
+					put(alive, p[o].place);
+				}
+			}
+		}
+	}
+}
+
+static bool compile(struct JitCode* c, struct Wasm* w, const struct Function* f, const struct JitCopy* copy, bool better) {
 	struct Work k = { .j = { .w = w, .f = f, .copy = copy, .code = f->code, .words = f->words, .frame = f->frame } };
 	struct Jit* const j = &k.j;
 	if (copy) {
@@ -787,11 +889,15 @@ static bool compile(struct JitCode* c, struct Wasm* w, const struct Function* f,
 			memset(j->entry, 0xff, (j->frame + 1) * sizeof(*j->entry));
 		}
 	}
-	for (uint32_t i = 0; good && i < j->instCount; i++) {
-		j->insts[i].operands = (uint32_t) j->operandCount;
-		describe(&k, j->code + j->insts[i].at);
-		j->insts[i].operandCount = (uint32_t) j->operandCount - j->insts[i].operands;
-		good = !k.failed;
+	good = good && describeAll(&k);
+	if (good && better) {
+		good = jitBetter(j) && describeAll(&k);
+		if (good) {
+			findAlive(&k);
+			leaveOut(&k);
+			memset(k.in, 0, (size_t) j->blockCount * k.setWords * 4 * sizeof(*k.in));
+			good = describeAll(&k);
+		}
 	}
 	if (good) {
 		findAlive(&k);
@@ -799,6 +905,7 @@ static bool compile(struct JitCode* c, struct Wasm* w, const struct Function* f,
 	}
 	if (good) {
 		weigh(&k);
+		addPointers(&k);
 		giveRegisters(&k);
 		good = !k.failed && backendFunction(c, j);
 	}
@@ -824,13 +931,16 @@ bool wasmJitCompile(struct Wasm* w) {
 	uint32_t room = jitCopyRoom(w);
 	for (uint32_t i = w->importedFunctions; good && i < w->functionCount; i++) {
 		const struct Function* const f = &w->functions[i];
-		good = compile(c, w, f, NULL);
 		struct JitCopy copy;
-		if (good && room && jitInline(w, f, &copy)) {
-			if (copy.words <= room) {
-				room -= copy.words;
-				compile(c, w, f, &copy);        // (or it stays as it is)
-			}
+		bool const copied = room && jitInline(w, f, &copy);
+		bool const fits = copied && copy.words <= room;
+		// (With others in it, it is seldom run as it is)
+		good = compile(c, w, f, NULL, !fits);
+		if (good && fits) {
+			room -= copy.words;
+			compile(c, w, f, &copy, true);      // (or it stays as it is)
+		}
+		if (copied) {
 			jitCopyFree(&copy);
 		}
 	}
