@@ -721,6 +721,10 @@ struct Wasm* wasmLoad(const uint8_t* data, size_t size, const struct WasmHost* h
 		wasmFree(w);
 		return NULL;
 	}
+	if (w->hasMemory && w->host.memory) {
+		// (What the host gives is all there is, whatever size the module says its own has)
+		w->memoryMin = w->memoryMax = w->host.memoryPages;
+	}
 	wasmJitCompile(w);
 	wasmJoin(w);
 	return w;

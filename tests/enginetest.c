@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // enginetest: what the specification's tests don't ask of the engine: that endless loops stop, and
-// that a full stack is found at the same call compiled and interpreted.
+// that a full stack is found at the same call compiled and interpreted, and that the host's memory is the limit.
 
 #include "wasm/wasm.h"
 
@@ -27,6 +27,10 @@ static uint8_t deep[] = {
 	4, 1, 0, 0x7f, 0x0b,
 };
 
+static const uint8_t ownMemory[] = {  // a memory of 9 pages; i32.const 0x20000 i32.load
+	0, 'a', 's', 'm', 1, 0, 0, 0, 1, 5, 1, 0x60, 0, 1, 0x7f, 3, 2, 1, 0, 5, 4, 1, 1, 9, 9, 10, 11, 1, 9, 0, 0x41, 0x80, 0x80, 8, 0x28, 2, 0, 0x0b,
+};
+
 static int failures;
 
 static void stops(const uint8_t* module, size_t size, enum WasmTrap wanted, const char* what) {
@@ -41,6 +45,26 @@ static void stops(const uint8_t* module, size_t size, enum WasmTrap wanted, cons
 		failures++;
 	}
 	wasmFree(w);
+}
+
+// The memory a host gives is all there is, compiled too, whatever a module says of its own
+static void keepsToHostMemory(void) {
+	static uint8_t memory[0x10000];
+	struct WasmHost const host = { .memory = memory, .memoryPages = 1, .memoryMax = 1, .pageLimit = 1 };
+	for (int interpret = 0; interpret < 2; interpret++) {
+		char error[200] = "";
+		union WasmValue values[1] = { { .l = 0 } };
+		int64_t fuel = 1000;
+		struct Wasm* const w = wasmLoad(ownMemory, sizeof(ownMemory), &host, error, sizeof(error));
+		if (w) {
+			wasmInterpret(w, interpret);
+		}
+		if (!w || wasmReset(w) || wasmCall(w, 0, values, &fuel) != WASM_MEMORY_BOUNDS) {
+			printf("FAILED: a module past the host's memory: %s\n", error);
+			failures++;
+		}
+		wasmFree(w);
+	}
 }
 
 static enum WasmTrap deeper(int outer, int inner, uint32_t calls, bool interpret, int64_t* left) {
@@ -83,6 +107,7 @@ int main(void) {
 	stops(toItself, sizeof(toItself), WASM_TOO_LONG, "a branch to itself");
 	stops(byTable, sizeof(byTable), WASM_TOO_LONG, "a table's branch back");
 	stops(onItself, sizeof(onItself), WASM_STACK_FULL, "a function that calls itself");
+	keepsToHostMemory();
 	fillsAlike(0, 0);
 	fillsAlike(20, 1);
 	fillsAlike(20, 100);
