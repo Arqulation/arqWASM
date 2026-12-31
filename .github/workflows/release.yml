@@ -47,7 +47,8 @@ jobs:
             cmake --build build-$arch -j"$(nproc)" --target arq_wasm_libretro
             for core in arq_wasm; do
               strip -s build-$arch/${core}_libretro.so 2>/dev/null || aarch64-linux-gnu-strip -s build-$arch/${core}_libretro.so
-              zip -j files/${core}_libretro-$version-$arch.zip build-$arch/${core}_libretro.so libretro/${core}_libretro.info
+              zip -j files/${core}_libretro-$version-$arch.zip build-$arch/${core}_libretro.so libretro/${core}_libretro.info \
+                LICENSE src/w4/LICENSE.wasm4
             done
           done
       - uses: actions/upload-artifact@v4
